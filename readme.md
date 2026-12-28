@@ -1,192 +1,186 @@
-# LGS Tray Battery
+# LGSTrayBatteryN
 
-A rewrite/combination of my two programs [LGSTrayBattery](https://github.com/andyvorld/LGSTrayBattery) and [LGSTrayBattery_GHUB](https://github.com/andyvorld/LGSTrayBattery_GHUB), which should allow for interaction via both the native HID and Logitech GaminG Hub websockets.
+在 Windows 系統匣顯示羅技滑鼠、鍵盤和耳機的電量。插上充電線、拔線、切換無線都會自動偵測，不需要安裝 G HUB。
 
-*This is a fork of [andyvorld/LGSTrayBattery](https://github.com/andyvorld/LGSTrayBattery) v3.0.3, focused on fixing the device detection.*
+這是 [andyvorld/LGSTrayBattery](https://github.com/andyvorld/LGSTrayBattery) v3.0.3 的修改版，主要修正**充電時抓不到裝置**的問題。
 
-## How to install
+| <img src="Assets/icon_100.png" width="48"> | <img src="Assets/icon_50.png" width="48"> | <img src="Assets/icon_30.png" width="48"> | <img src="Assets/icon_10.png" width="48"> | <img src="Assets/icon_charging.png" width="48"> | <img src="Assets/icon_unknown.png" width="48"> |
+|:-:|:-:|:-:|:-:|:-:|:-:|
+| 85% 以上 | 50% 到 84% | 10% 到 49% | 低於 10% | 充電中 | 電量不明 |
 
-Open the latest successful run of the [Build workflow](https://github.com/MbaoWang/LGSTrayBatteryN/actions/workflows/build.yml) and download one of its zip files. Builds with the `-standalone` suffix are pre-bundled with .Net 10 and does not require any further dependencies, the non-standalone version requires the .Net 10 Desktop Runtime to be pre-installed (https://dotnet.microsoft.com/en-us/download/dotnet/10.0).
+## 和原版的差別
 
-## Changes in v3.2.0
-- Moved to .Net 10, support for .Net 8 has ended
-- Shows a notification if the battery of a selected device is low
-- Settings of the previous version are taken over, if it is replaced in the same folder
-- Replaced the custom build of hidapi with the official version 0.16.0, plugged in devices are detected with the notifications of Windows
-- Reading from and writing to a device no longer share a handle, which could crash the background process
-- Sleeping devices behind receivers that do not announce them are found once they wake up
-- Devices that are turned off are polled less often
-- Fixed a wrong charging state after unplugging, and 0% being shown if the level is unknown
+| | 原版 v3.0.3 | 這個版本 |
+|-|-|-|
+| 插線充電 | 找不到裝置，背景程式可能崩潰 | 自動偵測，顯示充電中 |
+| 拔掉充電線 | 最多等 10 分鐘才更新 | 數秒內回到無線電量 |
+| 低電量通知 | 沒有 | 低於 10% 時通知一次 |
+| 多個裝置同時更新 | 可能漏掉更新 | 不會漏 |
+| 背景程式崩潰 | 累計幾次後不再重啟 | 一律自動重啟 |
+| G HUB 重新開啟 | 不會恢復更新 | 自動重新連線 |
+| 執行環境 | .NET 8、自訂的 hidapi | .NET 10、官方 hidapi 0.16.0 |
 
-## Changes in v3.1.0
-### Devices not detected while charging
-- Devices connected by cable (or bluetooth/dongles without a receiver) are addressed directly, previously only receiver slots were checked
-- Plugging in a device no longer crashes the background process
-- Devices with only a long HID++ endpoint are supported
-- Failed detections are retried, and interfaces missed by hotplug are picked up by a periodic scan
-- Unplugging the cable switches back to the wireless connection without waiting for the next poll
-- Charging state is updated as soon as the device reports a change
+## 安裝
 
-### Other fixes
-- Battery updates no longer get lost if multiple messages are sent to the UI at once
-- The background process is always restarted after a crash, instead of giving up after a few times
-- G Hub: reconnects after G Hub was started later/restarted, reacts to device changes, handles updates with missing fields
-- Same device no longer shows up twice if it is detected via receiver and cable at the same time
-- Devices without a unique id are remembered between restarts
-- Device names are escaped in the XML response of the web server
+需要 64 位元的 Windows 10 或 11。
 
-## Changes from V2
-*When migrating from earlier versions, device ids may have changed.*
-- Moved to .Net 8
-- Realtime reactive icons and rich tooltips
-    - Light/Dark theme is now reactive in realtime
-- Rewritten to use hidapi directly for hotplug support
-    - Wired/Wireless devices like the G403 should behave like a single device
-- Multi-device mode
-- Numerical Icons
-- HID.NET manager has been deprecated
-- Migrated to using a `.toml` for appsettings
+1. 到 [Releases](https://github.com/MbaoWang/LGSTrayBatteryN/releases/latest) 下載壓縮檔：
+   - `-standalone` 版可以直接執行，不確定選哪個就選這個。
+   - 另一個檔案小很多，但要先安裝 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)。
+2. 解壓縮到一個固定的資料夾，執行 `LGSTray.exe`。
+3. 在系統匣圖示按右鍵，從 **Devices** 勾選要顯示的裝置。勾選一次就會記住。
 
-## Features
-### Tray Indicator
-![image](https://user-images.githubusercontent.com/24492062/138280300-6966b6a4-ff6d-46e6-9698-d2c8d612eb11.png)
+程式沒有數位簽章，第一次執行時 Windows 可能會跳出警告，按「其他資訊」再按「仍要執行」。
 
-Battery percentage and voltage (if supported) in a tray tooltip with notification icon.
+**更新版本**：先從右鍵選單按 **Exit** 關閉程式，再解壓縮到同一個資料夾覆蓋，已勾選的裝置會保留。`appsettings.toml` 也會被覆蓋，改過的設定要重新改。
 
-Right-click for more options.
+## 使用方式
 
-### Multiple Icons
-![image](Assets/multi_icon.png)
+把滑鼠游標移到圖示上，會顯示裝置名稱、電量和是否正在充電。右鍵選單有這些功能：
 
-Depending on the number of devices selected in the context menu, multiple devices can be seen simultatniously
+| 選單 | 功能 |
+|-|-|
+| Devices | 勾選要顯示的裝置，每個裝置會有自己的圖示 |
+| Rediscover Devices | 重新偵測所有裝置 |
+| Display Numeric Icon | 圖示改成顯示電量數字，這時不會顯示充電狀態 |
+| Autostart with Windows | 開機時自動啟動。搬動資料夾後要取消再勾選一次 |
 
-### Numerical Icons
-![image](Assets/numerical_icon.png)
+圖示會跟著裝置種類和 Windows 的深色、淺色主題改變：
 
-Display the current battery percentage as a number.
+| <img src="Assets/icon_100.png" width="48"> | <img src="Assets/icon_keyboard.png" width="48"> | <img src="Assets/icon_headset.png" width="48"> | ![數字圖示](Assets/numerical_icon.png) | ![多個裝置](Assets/multi_icon.png) |
+|:-:|:-:|:-:|:-:|:-:|
+| 滑鼠 | 鍵盤 | 耳機 | 數字圖示 | 多個裝置 |
 
-*In numerical display mode, charging status will not be displayed*
+### 電量多久更新一次
+- 沒充電時每 10 分鐘讀取一次，避免影響裝置省電。
+- 充電時每 60 秒讀取一次。
+- 插線、拔線、重新連線，或裝置主動回報時會立刻更新。
 
-### Reactive Icons
-![image](https://user-images.githubusercontent.com/24492062/138284660-95949372-c59a-4569-9545-0cfe0506d1fb.png)
+### 低電量通知
+已勾選的裝置電量低於 10% 時會跳出通知，開啟程式時已經低於 10% 也會。每次只通知一次，充回 15% 以上才會重新計算，充電中不會通知。
 
-*Icon changes to match devices type (Current supported: mouse, keyboard and headsets)*
+## 設定
 
-![image](https://user-images.githubusercontent.com/24492062/138285048-ad229703-5c4e-430e-b107-c50eb341e46b.png)
+設定檔是程式資料夾裡的 `appsettings.toml`，修改後要重新開啟程式。檔案格式有錯時，程式會詢問是否還原成預設值。
 
-*Icon changes to match light/dark system theme*
+| 區段 | 設定 | 預設值 | 說明 |
+|-|-|-|-|
+| `[UI]` | `enableRichToolTips` | `true` | 使用跟隨主題的提示框，`false` 則使用 Windows 內建的樣式 |
+| | `lowBatteryThreshold` | `10` | 電量低於多少 % 時通知，`0` 為關閉 |
+| `[HTTPServer]` | `enabled` | `true` | 開啟[網頁 API](#網頁-api) |
+| | `addr` | `"localhost"` | 監聽的位址 |
+| | `port` | `12321` | 監聽的連接埠 |
+| | `useIpv6` | `true` | 同時使用 IPv6，連線有問題時可以關閉 |
+| `[GHub]` | `enabled` | `true` | 從 G HUB 讀取裝置 |
+| `[Native]` | `enabled` | `true` | 直接從裝置讀取 |
+| | `retryTime` | `10` | 讀取失敗後幾秒重試，持續失敗會逐漸拉長到 60 秒 |
+| | `pollPeriod` | `600` | 每隔幾秒讀取一次電量，設得太短會比較耗裝置的電 |
+| | `disabledDevices` | `[]` | 要忽略的裝置，填名稱的一部分，例如 `["G403", "G502"]` |
+| | `diagnosticLog` | `false` | 把偵測過程寫到 `LGSTrayHID.log` |
 
-![image](Assets/charging_icon.png)
+## 裝置來源
 
-*Icon changes to reflect current charging status*
+電量有兩個來源，可以分別關閉：
 
-### Http/Web "server" api
-By default the running of the http server is enabled. The IP address and port used for bindings are under `addr` and `port` respectively with the defaults being `localhost` and `12321`.
+- **直接讀取**（`[Native]`）：透過羅技的 HID++ 協定和裝置溝通，不需要 G HUB。
+- **G HUB**（`[GHub]`）：電腦有執行 G HUB 時，也會讀取它提供的電量。
 
-`addr` accepts either a hostname (`DESKTOP-1234`) or an IP address (`127.0.0.1`) to bind to, if you are not sure use `localhost` or if you have admin permission `0.0.0.0` to bind to all interfaces.
+兩個來源都開啟時，同一個裝置會在選單裡列出兩筆，勾選其中一筆就好。只想留一種的話，把另一種的 `enabled` 改成 `false`。
 
-IPv6 can also be disabled with `useIpv6` in the event that dual stack networking is causing issues.
+## 常見問題
 
-If any issues arise from running the server, it can be turned off by the `enable` value in `appsettings.toml` under `[HTTPServer]`.
+### 抓不到裝置
+1. 從右鍵選單按 **Rediscover Devices**。
+2. 還是沒有的話，把 `diagnosticLog` 改成 `true`，重新開啟程式並重新插拔裝置。
+3. 帶著 `LGSTrayHID.log` 和裝置型號[回報問題](https://github.com/MbaoWang/LGSTrayBatteryN/issues)。
 
-![image](Assets/server_index.png)
+### 裝置在選單裡，但電量一直是問號
+沒有電池的有線裝置也會列出來，但沒有電量可以顯示。有電池的裝置如果使用不支援的回報方式，也會這樣，可以改用 G HUB 來源。直接讀取支援的是 HID++ 2.0 的 `0x1000`、`0x1001` 和 `0x1004`，較舊的 HID++ 1.0 裝置不支援。
 
-Visit `http://{addr}:{port}/` on your browser to view the list of devices available.
+### 充電時電量不動，或是一插線就跳高
+這和裝置回報電量的方式有關，可以在 `LGSTrayHID.log` 裡找 `uses battery feature` 查看：
+- `0x1004`：回報實際電量，充電時會正常上升。
+- `0x1001`：只回報電壓，電量是估算的。充電時電壓偏高，所以插線會跳高，拔線後會掉回來。
+- `0x1000`：充電時可能不回報電量，這時會維持插線前的數字，充飽才變成 100%。
 
-![image](https://user-images.githubusercontent.com/24492062/138281030-f40ba805-69bf-48ac-a126-6f58f9ca7828.png)
+### 電量和 G HUB 顯示的不一樣
+只回報電壓的裝置，這個程式用一般鋰電池的曲線估算，G HUB 則有各型號專用的對照表，所以會有落差。
 
-With the `deviceID`, a HTTP/GET request to `{addr}:{port}/device/{deviceID}`, will result in an xml document of the name and battery status of the device. Devices that do not support `battery_voltage` will report 0.00.
+## 網頁 API
 
-Device ids starting with `dev` originates from tapping into Logitech GHUB's own drivers, while random numbers are from the natively implement HID++ code. Thus, there are some fields that different between the two,
+其他程式可以從 `http://localhost:12321` 讀取電量：
 
-|                 | GHUB* | Native  |
-|-----------------|-------|---------|
-| device_id       | ✔️   | ✔️     |
-| device_name     | ✔️   | ✔️     |
-| device_type     | ✔️   | ✔️     |
-| battery_percent | ✔️   | ✔️     |
-| battery_voltage | ❌   | ✔️**   |
-| mileage***      | ✔️   | ❌     |
-| charging        | ✔️   | ✔️     |
+- `/devices`：列出所有裝置。
+- `/device/{裝置 ID 或名稱}`：以 XML 回傳單一裝置的狀態。
 
-\* - Requires Logitech G Hub Installed
-
-\** - Depends on the device
-
-\*** - Logitech G Hub's metric of estimated life left on the battery
-
-## HID++ Device Sources
-As of v3.0.0, there are 2 sources in which the program will pull battery status,
-
-- Logitech G Hub via Websockets
-- Native HID, hidapi via PInvoke (Called "Native" in settings)
-
-These sources can be individually disabled/enabled before runtime via `appsettings.toml`, in the their respective sections,
-
-```
-[GHub]
-enabled = true
-
-[Native]
-enabled = true
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<xml>
+  <device_id>AABBCCDD-4079C08800</device_id>
+  <device_name>PRO X SUPERLIGHT</device_name>
+  <device_type>Mouse</device_type>
+  <battery_percent>55.00</battery_percent>
+  <battery_voltage>0.00</battery_voltage>
+  <mileage>-1.00</mileage>
+  <charging>True</charging>
+  <last_update>12/28/2026 03:04:05 +00:00</last_update>
+</xml>
 ```
 
-*GHub is Logitech G Hub, Native is hidapi*
+- `battery_percent`：還沒讀到電量時是 `-1.00`。
+- `battery_voltage`：只有直接讀取且會回報電壓的裝置才有，其他是 `0.00`。
+- `mileage`：G HUB 估計的剩餘使用時間，直接讀取的裝置是 `-1.00`。
+- `device_id`：`dev` 開頭的來自 G HUB，其他是直接讀取的裝置。
 
-## appsettings.toml
-Refer to https://toml.io/en/ for a guide on toml syntax.
+預設只有這台電腦可以連線。把 `addr` 改成 `"0.0.0.0"` 可以讓其他電腦連線，但可能需要系統管理員權限，而且**沒有密碼保護**，只建議在信任的網路使用。
 
-*Note the `"` around strings*
+## 自行建置
 
-In the event of an invalid settings, at launch the app will prompt you for a reset to the default settings.
+需要 Windows、[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 和 Python 3：
 
-
-### `[UI]` settings
-- `lowBatteryThreshold` - Shows a notification if the battery of a selected device is below this percentage, either when the app is started or while using it. This is done once until the device is charged by at least 5% above it, and not while charging. `0` disables it.
-
-### `[Native]` settings
-- `retryTime` - The time in seconds to re-try a device on a failed device state query; usually the device is asleep.
-- `pollPeriod` - The time in seconds to request an update from the device, keep this as high as possible as it may interfere with the default power saving sleep modes of devices.
-- `disabledDevices` - If all else fails, and the addition of a new device has caused the app to be unusable. Adding a part of the device name into this list will prevent the device from being polled. E.g. The following will disable the G403 and G502,
-```
-disabledDevices = [
-    "G403",
-    "G502"
-]
-```
-- `diagnosticLog` - Set to `true` to write details about the device detection to `LGSTrayHID.log`, useful if a device does not show up.
-
-## Known Issues
-### Common
-- Native HID and GHUB do not provide similar percentages, this is due to how native and GHUB calculates percentages from the device's voltages. Native uses an average curve of a 3.7V lipo battery, while GHUB will use a lookup table specific to the device.
-
-### Native HID (hidapi)
-- Device and protocol discovery changed from the previous method, some devices like the G533 headsets might not be detected, try the GHUB based manager.
-
-### GHUB
-- Future GHUB version may change IPC protocol/endpoints (currently websocket)
-
-## Working with
-- G403 Wireless
-- MX Anywhere 2
-
-### Community Tested
-*HID Backend has changed, would need restesting of devices, please raise a PR to add to this list*
-
-
-## How to Build project
-Requires the .Net 10 SDK (see `global.json`) and Python 3 on Windows. The zip files are created in `bin/Release/publish`.
 ```
 python publish.py
 ```
 
-## Acknowledgements
-This project began as a task with me messing around with my mouse for battery tracking.
+壓縮檔會產生在 `bin/Release/publish`。
 
-- [Solaar](https://github.com/pwr-Solaar/Solaar), for the source code to base the HID++ paramters and reverse engineering of the protocol.
-- [HIDAPI](https://github.com/libusb/hidapi), for the access to HID devices. See [libhidapi](LGSTrayHID/libhidapi/readme.md) for the source of the included `hidapi.dll`.
-- [XB1ControllerBatteryIndicator](https://github.com/NiyaShy/XB1ControllerBatteryIndicator), for the idea and base of the icons
-- [The Noun Project](https://thenounproject.com/), for base icons
-    - Mouse, By projecthayat, ID, In the Technology & computer hardware Collection
-    - Keyboard, By HideMaru, ID, In the Electronic BL.2 Collection
-    - Headphones, By Peter Lakenbrink, DE, In the School and Online Learning Glyph Collection
+| 專案 | 內容 |
+|-|-|
+| `LGSTrayUI` | 系統匣圖示、選單和通知 |
+| `LGSTrayHID` | 直接讀取裝置的背景程式 |
+| `LGSTrayCore` | G HUB 連線、背景程式管理和網頁 API |
+| `LGSTrayPrimitives` | 共用的設定，以及背景程式和介面之間的傳輸 |
+
+每次推送都會由 [GitHub Actions](https://github.com/MbaoWang/LGSTrayBatteryN/actions/workflows/build.yml) 在 Windows 上建置並測試。`main` 以外的分支會產生版本號帶 `-test` 的測試版，並預設開啟診斷記錄。
+
+要發佈新版本，先修改 `LGSTrayUI/LGSTrayUI.csproj` 的 `VersionPrefix`，再到 Releases 頁面建立相同版本號的標籤，例如 `v3.3.0`。測試通過後，壓縮檔會自動加到那個 Release。
+
+## 更新記錄
+
+### v3.2.0
+- 新增低電量通知。
+- 升級到 .NET 10，並改用官方的 hidapi 0.16.0。
+- 直接接收 Windows 的插拔通知，剛插上時打不開的裝置會自動重試。
+- 修正讀寫裝置時可能造成背景程式崩潰的問題。
+- 修正拔線後可能停在充電中、多次睡眠喚醒後恢復變慢，以及休眠的裝置可能一直找不到的問題。
+- 在同一個資料夾更新版本時會保留設定。
+- 關機的裝置會逐漸減少讀取次數。
+
+### v3.1.0
+- 修正插線充電時抓不到裝置，以及插線時背景程式崩潰的問題。
+- 拔線後立刻切回無線電量，充電狀態改變時立刻更新。
+- 支援只有長封包介面的裝置，偵測失敗會自動重試。
+- 修正多個裝置同時更新時會漏掉更新、同一個裝置重複出現的問題。
+- 背景程式崩潰後一律自動重啟，G HUB 重新開啟後自動連線。
+
+更早的版本請看[原版的 Releases](https://github.com/andyvorld/LGSTrayBattery/releases)。
+
+## 授權與致謝
+
+以 [GPL-3.0](LICENSE) 授權，沿用原版的授權方式。
+
+- [andyvorld/LGSTrayBattery](https://github.com/andyvorld/LGSTrayBattery)：這個專案的基礎，大部分的介面和功能都來自原作者。
+- [Solaar](https://github.com/pwr-Solaar/Solaar) 和 [Linux 核心的羅技驅動程式](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-logitech-hidpp.c)：HID++ 協定的參考資料。
+- [HIDAPI](https://github.com/libusb/hidapi)：存取 HID 裝置，來源記錄在 [libhidapi](LGSTrayHID/libhidapi/readme.md)。
+- [XB1ControllerBatteryIndicator](https://github.com/NiyaShy/XB1ControllerBatteryIndicator)：圖示的構想和基礎。
+- [The Noun Project](https://thenounproject.com/)：基礎圖示，滑鼠由 projecthayat 製作、鍵盤由 HideMaru 製作、耳機由 Peter Lakenbrink 製作。
