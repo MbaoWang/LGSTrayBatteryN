@@ -27,10 +27,12 @@ jobs:
       run: python .\publish.py
 
     # There are no Logitech devices on the runner, but this covers startup, hidapi.dll and the web server
-    - name: Smoke test
-      run: |
+    - name: Smoke test (standalone)
+      env:
+        PROFILE_DIR: standalone
+      run: &smoke-test |
         $ErrorActionPreference = "Stop"
-        $dir = Resolve-Path .\bin\Release\publish\win-x64\standalone
+        $dir = Resolve-Path ".\bin\Release\publish\win-x64\$env:PROFILE_DIR"
         Get-ChildItem $dir | Format-Table Name, Length
         (Get-Content "$dir\appsettings.toml") -replace "diagnosticLog = false", "diagnosticLog = true" | Set-Content "$dir\appsettings.toml"
         Start-Process "$dir\LGSTray.exe"
@@ -57,6 +59,11 @@ jobs:
           Get-Content "$dir\*.log" -ErrorAction SilentlyContinue
           Get-WinEvent -FilterHashtable @{LogName="Application"; ProviderName=".NET Runtime"} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
         }
+
+    - name: Smoke test (framework dependent)
+      env:
+        PROFILE_DIR: framedep
+      run: *smoke-test
 
     - uses: actions/upload-artifact@v7
       with:

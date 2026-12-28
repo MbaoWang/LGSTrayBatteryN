@@ -6,7 +6,10 @@ A rewrite/combination of my two programs [LGSTrayBattery](https://github.com/and
 
 ## How to install
 
-Open the latest successful run of the [Build workflow](https://github.com/MbaoWang/LGSTrayBatteryN/actions/workflows/build.yml) and download the `LGSTray` artifact, which contains the release zip files. Builds with the `-standalone` suffix are pre-bundled with .Net 8 and does not require any further dependencies, the non-standalone version requires .Net 8 to be pre-installed (https://dotnet.microsoft.com/en-us/download/dotnet/8.0).
+Open the latest successful run of the [Build workflow](https://github.com/MbaoWang/LGSTrayBatteryN/actions/workflows/build.yml) and download the `LGSTray` artifact, which contains the release zip files. Builds with the `-standalone` suffix are pre-bundled with .Net 10 and does not require any further dependencies, the non-standalone version requires the .Net 10 Desktop Runtime to be pre-installed (https://dotnet.microsoft.com/en-us/download/dotnet/10.0).
+
+## Changes in v3.2.0
+- Moved to .Net 10, support for .Net 8 has ended
 
 ## Changes in v3.1.0
 ### Devices not detected while charging
@@ -162,7 +165,7 @@ disabledDevices = [
 
 
 ## How to Build project
-Requires the .Net 8 SDK (see `global.json`) and Python 3 on Windows. The zip files are created in `bin/Release/publish`.
+Requires the .Net 10 SDK (see `global.json`) and Python 3 on Windows. The zip files are created in `bin/Release/publish`.
 ```
 python publish.py
 ```
