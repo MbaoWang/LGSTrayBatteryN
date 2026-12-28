@@ -24,7 +24,14 @@ jobs:
         python-version: '3.11'
 
     - name: Publish
-      run: python .\publish.py
+      run: |
+        $suffix = ""
+        # Test versions, e.g. v3.2.0-test.1, log details about the device detection by default
+        if ($env:GITHUB_REF -match "^refs/tags/v[\d.]+(-.+)$") {
+          $suffix = $Matches[1]
+          (Get-Content LGSTrayUI\appsettings.toml) -replace "diagnosticLog = false", "diagnosticLog = true" | Set-Content LGSTrayUI\appsettings.toml
+        }
+        python .\publish.py "--version-suffix=$suffix"
 
     # There are no Logitech devices on the runner, but this covers startup, hidapi.dll and the web server
     - name: Smoke test (standalone)
@@ -81,3 +88,23 @@ jobs:
         name: LGSTray
         path: bin/Release/publish/*.zip
         if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: LGSTray
+
+    - name: Create release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        flags=()
+        if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+        gh release create "$GITHUB_REF_NAME" *.zip -R "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
