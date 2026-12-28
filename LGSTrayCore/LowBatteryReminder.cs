@@ -3,21 +3,30 @@ using LGSTrayPrimitives;
 namespace LGSTrayCore
 {
     /// <summary>
-    /// Decides whether the user should be reminded to charge a device. This is only done once after the app was started,
-    /// with the first battery level that is known.
+    /// Decides when the user should be reminded to charge a device. Once each time the battery gets low, which includes
+    /// it already being low when the app is started.
     /// </summary>
     /// <param name="threshold">Remind below this percentage, 0 to never do so</param>
     public class LowBatteryReminder(int threshold)
     {
-        private bool _isDone = false;
+        // The reported level can go back and forth a bit, that should not cause another reminder
+        private const int RESET_MARGIN = 5;
+
+        private bool _isReminded = false;
 
         public bool ShouldRemind(double batteryPercentage, PowerSupplyStatus powerSupplyStatus)
         {
-            if (_isDone || batteryPercentage < 0) { return false; }
-            _isDone = true;
+            if (batteryPercentage >= threshold + RESET_MARGIN)
+            {
+                _isReminded = false;
+            }
 
-            return batteryPercentage < threshold
-                && powerSupplyStatus is not (PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING or PowerSupplyStatus.POWER_SUPPLY_STATUS_FULL);
+            bool isLow = batteryPercentage >= 0 && batteryPercentage < threshold;
+            bool isCharging = powerSupplyStatus is PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING or PowerSupplyStatus.POWER_SUPPLY_STATUS_FULL;
+            if (!isLow || isCharging || _isReminded) { return false; }
+
+            _isReminded = true;
+            return true;
         }
     }
 }

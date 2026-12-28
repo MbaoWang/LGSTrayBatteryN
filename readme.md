@@ -10,7 +10,7 @@ Open the latest successful run of the [Build workflow](https://github.com/MbaoWa
 
 ## Changes in v3.2.0
 - Moved to .Net 10, support for .Net 8 has ended
-- Shows a notification at startup if the battery of a selected device is low
+- Shows a notification if the battery of a selected device is low
 - Settings of the previous version are taken over, if it is replaced in the same folder
 - Replaced the custom build of hidapi with the official version 0.16.0, plugged in devices are detected with the notifications of Windows
 - Reading from and writing to a device no longer share a handle, which could crash the background process
@@ -142,7 +142,7 @@ In the event of an invalid settings, at launch the app will prompt you for a res
 
 
 ### `[UI]` settings
-- `lowBatteryThreshold` - Shows a notification if the battery of a selected device is below this percentage when the app is started. This is done once per start and not while the device is charging. `0` disables it.
+- `lowBatteryThreshold` - Shows a notification if the battery of a selected device is below this percentage, either when the app is started or while using it. This is done once until the device is charged by at least 5% above it, and not while charging. `0` disables it.
 
 ### `[Native]` settings
 - `retryTime` - The time in seconds to re-try a device on a failed device state query; usually the device is asleep.
