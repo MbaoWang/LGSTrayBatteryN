@@ -142,7 +142,7 @@ In the event of an invalid settings, at launch the app will prompt you for a res
 
 
 ### `[UI]` settings
-- `lowBatteryThreshold` - Shows a notification if the battery of a selected device is at or below this percentage when the app is started. This is done once per start and not while the device is charging. `0` disables it.
+- `lowBatteryThreshold` - Shows a notification if the battery of a selected device is below this percentage when the app is started. This is done once per start and not while the device is charging. `0` disables it.
 
 ### `[Native]` settings
 - `retryTime` - The time in seconds to re-try a device on a failed device state query; usually the device is asleep.

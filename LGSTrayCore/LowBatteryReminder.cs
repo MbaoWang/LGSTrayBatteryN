@@ -6,7 +6,7 @@ namespace LGSTrayCore
     /// Decides whether the user should be reminded to charge a device. This is only done once after the app was started,
     /// with the first battery level that is known.
     /// </summary>
-    /// <param name="threshold">Percentage up to which to remind, 0 to never do so</param>
+    /// <param name="threshold">Remind below this percentage, 0 to never do so</param>
     public class LowBatteryReminder(int threshold)
     {
         private bool _isDone = false;
@@ -16,8 +16,7 @@ namespace LGSTrayCore
             if (_isDone || batteryPercentage < 0) { return false; }
             _isDone = true;
 
-            return batteryPercentage <= threshold
-                && threshold > 0
+            return batteryPercentage < threshold
                 && powerSupplyStatus is not (PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING or PowerSupplyStatus.POWER_SUPPLY_STATUS_FULL);
         }
     }

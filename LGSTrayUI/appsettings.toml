@@ -1,8 +1,8 @@
 [UI]
 enableRichToolTips = true
 
-# Show a notification at startup if the battery of a selected device is at or below this percentage, 0 to disable
-lowBatteryThreshold = 20
+# Show a notification at startup if the battery of a selected device is below this percentage, 0 to disable
+lowBatteryThreshold = 10
 
 [HTTPServer]
 enabled = true
