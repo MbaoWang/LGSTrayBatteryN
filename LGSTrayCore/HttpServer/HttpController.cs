@@ -1,6 +1,7 @@
 ﻿using EmbedIO.Routing;
 using EmbedIO;
 using EmbedIO.WebApi;
+using System.Net;
 using System.Reflection;
 
 namespace LGSTrayCore.HttpServer;
@@ -50,13 +51,13 @@ public class HttpController : WebApiController
         tw.Write("<b>By Device ID</b><br>");
         foreach (var logiDevice in _logiDeviceCollection.GetDevices())
         {
-            tw.Write($"{logiDevice.DeviceName} : <a href=\"/device/{logiDevice.DeviceId}\">{logiDevice.DeviceId}</a><br>");
+            tw.Write($"{WebUtility.HtmlEncode(logiDevice.DeviceName)} : <a href=\"/device/{Uri.EscapeDataString(logiDevice.DeviceId)}\">{WebUtility.HtmlEncode(logiDevice.DeviceId)}</a><br>");
         }
 
         tw.Write("<br><b>By Device Name</b><br>");
         foreach (var logiDevice in _logiDeviceCollection.GetDevices())
         {
-            tw.Write($"<a href=\"/device/{Uri.EscapeDataString(logiDevice.DeviceName)}\">{logiDevice.DeviceName}</a><br>");
+            tw.Write($"<a href=\"/device/{Uri.EscapeDataString(logiDevice.DeviceName)}\">{WebUtility.HtmlEncode(logiDevice.DeviceName)}</a><br>");
         }
 
         tw.Write("<br><hr>");
@@ -76,7 +77,7 @@ public class HttpController : WebApiController
         if (logiDevice == null)
         {
             HttpContext.Response.StatusCode = 404;
-            tw.Write($"{deviceIden} not found.");
+            tw.Write($"{WebUtility.HtmlEncode(deviceIden)} not found.");
             return;
         }
 

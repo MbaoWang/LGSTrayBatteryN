@@ -37,7 +37,7 @@ namespace LGSTrayHID
                             await DevicePipe.WriteAsync(pipe, message, stoppingToken);
                             break;
                         }
-                        catch (IOException e)
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                         {
                             DiagnosticLog.Write($"Lost connection to UI: {e.Message}");
                             pipe?.Dispose();

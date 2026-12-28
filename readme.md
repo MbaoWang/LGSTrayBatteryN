@@ -10,6 +10,11 @@ Open the latest successful run of the [Build workflow](https://github.com/MbaoWa
 
 ## Changes in v3.2.0
 - Moved to .Net 10, support for .Net 8 has ended
+- Settings of the previous version are taken over, if it is replaced in the same folder
+- Reading from and writing to a device no longer share a handle, which could crash the background process
+- Sleeping devices behind receivers that do not announce them are found once they wake up
+- Devices that are turned off are polled less often
+- Fixed a wrong charging state after unplugging, and 0% being shown if the level is unknown
 
 ## Changes in v3.1.0
 ### Devices not detected while charging

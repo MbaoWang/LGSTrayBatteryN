@@ -1,4 +1,5 @@
 ﻿using Microsoft.Extensions.Hosting;
+using System.ComponentModel;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
@@ -43,19 +44,26 @@ namespace LGSTrayHID
 #endif
                 }
 
+                // Whatever happens in here, do not stay behind without a parent
                 try
                 {
-                    await Process.GetProcessById(parentPid).WaitForExitAsync();
+                    using var parent = Process.GetProcessById(parentPid);
+                    await parent.WaitForExitAsync();
                 }
-                catch (ArgumentException)
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception)
                 {
-                    // Parent is already gone
+                    DiagnosticLog.Write($"Parent is already gone: {e.Message}");
                 }
 
-                CancellationTokenSource cts = new(5000);
-                await host.StopAsync(cts.Token);
-
-                Environment.Exit(0);
+                try
+                {
+                    using CancellationTokenSource cts = new(5000);
+                    await host.StopAsync(cts.Token);
+                }
+                finally
+                {
+                    Environment.Exit(0);
+                }
             });
 
             await host.RunAsync();

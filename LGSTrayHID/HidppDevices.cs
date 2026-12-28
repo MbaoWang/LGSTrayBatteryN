@@ -21,11 +21,14 @@ namespace LGSTrayHID
         private const int SHORT_REPORT_LENGTH = 7;
         private const int LONG_REPORT_LENGTH = 20;
 
+        private const byte ERROR_BUSY = 0x08;
+
         private const int READ_TIMEOUT = 100;
         private const int RESPONSE_TIMEOUT = 500;
         private const int ENDPOINT_SETTLE_TIME = 500;
         private const int ANNOUNCE_TIME = 500;
         private const int MAX_PROBE_DELAY = 30;
+        private const int MISSING_DEVICES_PROBE_DELAY = 60;
 
         private readonly Action<HidppDevices> _onLost;
         private readonly CancellationTokenSource _cts = new();
@@ -47,6 +50,9 @@ namespace LGSTrayHID
 
         private byte _softwareId = 0x0A;
         private byte _pingPayload = 0x55;
+
+        // Receiver tells about its devices on its own, no need to search for them
+        private volatile bool _hasAnnouncedDevices = false;
 
         private int _disposeCount = 0;
         private int _lostCount = 0;
@@ -154,6 +160,12 @@ namespace LGSTrayHID
             }
         }
 
+        private static bool IsSameDevice(byte deviceIdx, byte messageDeviceIdx)
+        {
+            // Some directly connected devices respond as 0x00 to 0xFF
+            return messageDeviceIdx == deviceIdx || (deviceIdx == DIRECT_DEVICE_IDX && messageDeviceIdx == 0x00);
+        }
+
         private void ProcessMessage(byte[] message)
         {
             if (message[0] is not (SHORT_REPORT_ID or LONG_REPORT_ID)) { return; }
@@ -162,7 +174,8 @@ namespace LGSTrayHID
 
             if (message[0] == SHORT_REPORT_ID && message[2] == 0x41)
             {
-                // Receiver announces a (dis)connected device
+                // Receiver announces a (dis)connected device. This is always a short message, the third byte of a long
+                // one is a feature index.
                 bool isConnected = (message[4] & 0x40) == 0;
                 int wirelessPid = (message[6] << 8) | message[5];
                 OnDeviceAnnounced(deviceIdx, isConnected, wirelessPid);
@@ -173,9 +186,12 @@ namespace LGSTrayHID
             if (hidpp20.GetSoftwareId() == 0 && hidpp20.GetFeatureIndex() is not (0x8F or 0xFF))
             {
                 // Not a reply to anyone, device is reporting a change on its own. E.g. started/stopped charging
-                if (_deviceCollection.TryGetValue(deviceIdx, out var device) || _deviceCollection.TryGetValue((byte)(deviceIdx ^ 0xFF), out device))
+                foreach (var device in _deviceCollection.Values)
                 {
-                    device.OnEvent(hidpp20);
+                    if (IsSameDevice(device.DeviceIdx, deviceIdx))
+                    {
+                        device.OnEvent(hidpp20);
+                    }
                 }
             }
 
@@ -191,6 +207,8 @@ namespace LGSTrayHID
                 // A different device was paired to this slot
                 RemoveDevice(device);
             }
+
+            _hasAnnouncedDevices = true;
 
             // Disconnected devices are added too, they are picked up as soon as they start to respond
             device = AddDevice(deviceIdx);
@@ -236,12 +254,17 @@ namespace LGSTrayHID
 
                 for (int attempt = 1; !_cancellationToken.IsCancellationRequested; attempt++)
                 {
-                    await ProbeAsync();
-                    if (!_deviceCollection.IsEmpty) { return; }
+                    if (await ProbeAsync()) { return; }
 
                     // A device that has just been plugged in might need a moment until it responds
                     int delay = (attempt <= 5) ? 1 : Math.Min(GlobalSettings.RetryTime * (attempt - 5), MAX_PROBE_DELAY);
-                    DiagnosticLog.Write($"{Key} has no responding devices, retry in {delay}s");
+                    if (!_deviceCollection.IsEmpty)
+                    {
+                        // Others might be asleep, and this receiver does not tell when they wake up
+                        delay = MISSING_DEVICES_PROBE_DELAY;
+                    }
+
+                    DiagnosticLog.Write($"{Key} has {_deviceCollection.Count} responding devices, search again in {delay}s");
                     await Task.Delay(delay * 1000, _cancellationToken);
                 }
             }
@@ -252,18 +275,15 @@ namespace LGSTrayHID
             }
         }
 
-        private async Task ProbeAsync()
+        /// <returns>True if there is no need to search for further devices</returns>
+        private async Task<bool> ProbeAsync()
         {
-            // Receivers only speak HID++ 1.0 and will fail this, so a response means that there is no receiver.
-            if (await PingAsync(DIRECT_DEVICE_IDX))
-            {
-                DiagnosticLog.Write($"{Key} is a directly connected device");
-                AddDevice(DIRECT_DEVICE_IDX);
-                return;
-            }
+            // Only receivers have this register. Ask for it first, a receiver that also responds to HID++ 2.0 requests
+            // should not be mistaken for a directly connected device.
+            var flags = await RequestReceiverAsync(0x81, 0x00);
+            if (flags == null && await TryAddDirectDeviceAsync()) { return true; }
 
             // Make sure that the receiver notifies us of (dis)connecting devices, without touching the other flags.
-            var flags = await RequestReceiverAsync(0x81, 0x00);
             if (flags != null && (flags[5] & 0x01) == 0)
             {
                 await RequestReceiverAsync(0x80, 0x00, flags[4], (byte)(flags[5] | 0x01), flags[6]);
@@ -275,16 +295,30 @@ namespace LGSTrayHID
                 await Task.Delay(ANNOUNCE_TIME, _cancellationToken);
             }
 
-            if (!_deviceCollection.IsEmpty) { return; }
+            if (_hasAnnouncedDevices) { return true; }
 
             // Nothing was announced, try all indices.
             for (byte i = 1; i <= MAX_RECEIVER_DEVICES; i++)
             {
-                if (await PingAsync(i))
+                if (!_deviceCollection.ContainsKey(i) && await PingAsync(i))
                 {
                     AddDevice(i);
                 }
             }
+
+            if (_deviceCollection.Count >= MAX_RECEIVER_DEVICES) { return true; }
+
+            // Not a receiver after all
+            return _deviceCollection.IsEmpty && flags != null && await TryAddDirectDeviceAsync();
+        }
+
+        private async Task<bool> TryAddDirectDeviceAsync()
+        {
+            if (!await PingAsync(DIRECT_DEVICE_IDX)) { return false; }
+
+            DiagnosticLog.Write($"{Key} is a directly connected device");
+            AddDevice(DIRECT_DEVICE_IDX);
+            return true;
         }
         #endregion
 
@@ -343,7 +377,7 @@ namespace LGSTrayHID
                     [SHORT_REPORT_ID, DIRECT_DEVICE_IDX, subId, address, param0, param1, param2],
                     message =>
                     {
-                        if (message[1] != DIRECT_DEVICE_IDX) { return null; }
+                        if (!IsSameDevice(DIRECT_DEVICE_IDX, message[1])) { return null; }
                         if (message[2] == subId && message[3] == address) { return true; }
                         // Error response, either from HID++ 1.0 or 2.0
                         if (message[2] is 0x8F or 0xFF && message[3] == subId && message[4] == address) { return false; }
@@ -360,8 +394,7 @@ namespace LGSTrayHID
         /// <summary>
         /// Call a HID++ 2.0 function
         /// </summary>
-        /// <returns>null if the device is not available or if it does not support the function</returns>
-        public async Task<Hidpp20?> RequestAsync(byte deviceIdx, byte featureIdx, byte function, byte param0 = 0, byte param1 = 0, byte param2 = 0)
+        public async Task<Hidpp20Result> RequestAsync(byte deviceIdx, byte featureIdx, byte function, byte param0 = 0, byte param1 = 0, byte param2 = 0)
         {
             await _requestSemaphore.WaitAsync(_cancellationToken);
             try
@@ -370,19 +403,24 @@ namespace LGSTrayHID
                 _softwareId = (byte)((_softwareId >= 0x0F) ? 0x0A : (_softwareId + 1));
                 byte functionId = (byte)((function << 4) | _softwareId);
 
+                bool isRefused = false;
                 byte[]? response = await TransactAsync(
                     [SHORT_REPORT_ID, deviceIdx, featureIdx, functionId, param0, param1, param2],
                     message =>
                     {
-                        // Some directly connected devices respond as 0x00 to 0xFF
-                        if (message[1] != deviceIdx && message[1] != (deviceIdx ^ 0xFF)) { return null; }
+                        if (!IsSameDevice(deviceIdx, message[1])) { return null; }
                         if (message[2] == featureIdx && message[3] == functionId) { return true; }
-                        if (message[2] is 0x8F or 0xFF && message[3] == featureIdx && message[4] == functionId) { return false; }
+                        if (message[2] is 0x8F or 0xFF && message[3] == featureIdx && message[4] == functionId)
+                        {
+                            // 0x8F is from the receiver, the device is not reachable
+                            isRefused = message[2] == 0xFF && message[5] != ERROR_BUSY;
+                            return false;
+                        }
                         return null;
                     }
                 );
 
-                return (response == null) ? null : new(response);
+                return new((response == null) ? null : new Hidpp20(response), isRefused);
             }
             finally
             {
@@ -394,7 +432,7 @@ namespace LGSTrayHID
         {
             byte payload = unchecked(++_pingPayload);
 
-            return (await RequestAsync(deviceIdx, 0x00, 0x01, 0x00, 0x00, payload))?.GetParam(2) == payload;
+            return (await RequestAsync(deviceIdx, 0x00, 0x01, 0x00, 0x00, payload)).Message?.GetParam(2) == payload;
         }
         #endregion
     }

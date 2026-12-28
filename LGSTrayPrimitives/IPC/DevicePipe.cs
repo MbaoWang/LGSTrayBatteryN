@@ -16,6 +16,8 @@ public static class DevicePipe
     private const int HEADER_LENGTH = sizeof(int);
     private const int MAX_MESSAGE_LENGTH = 64 * 1024;
 
+    private const PipeOptions PIPE_OPTIONS = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+
     // Pid of the UI, so that daemons of other instances do not interfere
     private static string GetPipeName(int uiProcessId) => $"LGSTray-{uiProcessId}";
 
@@ -24,7 +26,7 @@ public static class DevicePipe
         while (true)
         {
             using var pipe = new NamedPipeServerStream(
-                GetPipeName(uiProcessId), PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous
+                GetPipeName(uiProcessId), PipeDirection.In, 1, PipeTransmissionMode.Byte, PIPE_OPTIONS
             );
             await pipe.WaitForConnectionAsync(cancellationToken);
 
@@ -35,16 +37,16 @@ public static class DevicePipe
                     onMessage(await ReadAsync(pipe, cancellationToken));
                 }
             }
-            catch (Exception e) when (e is IOException or MessagePackSerializationException)
+            catch (Exception e) when (e is IOException or InvalidDataException or MessagePackSerializationException)
             {
-                // Daemon was closed, wait for the next one
+                // Daemon was closed or sent something unexpected, wait for the next connection
             }
         }
     }
 
     public static async Task<Stream> ConnectAsync(int uiProcessId, CancellationToken cancellationToken)
     {
-        var pipe = new NamedPipeClientStream(".", GetPipeName(uiProcessId), PipeDirection.Out, PipeOptions.Asynchronous);
+        var pipe = new NamedPipeClientStream(".", GetPipeName(uiProcessId), PipeDirection.Out, PIPE_OPTIONS);
         try
         {
             await pipe.ConnectAsync(cancellationToken);
@@ -81,6 +83,7 @@ public static class DevicePipe
         byte[] payload = new byte[length];
         await pipe.ReadExactlyAsync(payload, cancellationToken);
 
-        return MessagePackSerializer.Deserialize<IPCMessage>(payload, cancellationToken: cancellationToken);
+        return MessagePackSerializer.Deserialize<IPCMessage?>(payload, cancellationToken: cancellationToken)
+            ?? throw new InvalidDataException("Empty message");
     }
 }

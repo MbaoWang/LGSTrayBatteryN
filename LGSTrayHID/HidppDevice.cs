@@ -15,6 +15,7 @@ namespace LGSTrayHID
         private const int SETTLE_TIME = 500;
         // The device is powered externally, no need to be conservative with polls
         private const int MAX_CHARGING_POLL_PERIOD = 60;
+        private const int MAX_RETRY_TIME = 60;
 
         private enum InitResult
         {
@@ -30,7 +31,12 @@ namespace LGSTrayHID
         public int DeviceType { get; private set; } = 3;
         public string Identifier { get; private set; } = string.Empty;
 
+        // Updates are published from the poll loop, a disconnect is reported from elsewhere. Nothing may be published after
+        // that, or the device would be stuck with an outdated charging state.
+        private readonly object _publishLock = new();
         private BatteryUpdateReturn? _lastBattery;
+        private bool _isDisconnected = false;
+        private int _failedAttempts = 0;
 
         private readonly HidppDevices _parent;
 
@@ -60,7 +66,19 @@ namespace LGSTrayHID
 
         public void Stop()
         {
-            _cts?.Cancel();
+            lock (_publishLock)
+            {
+                _isDisconnected = true;
+            }
+
+            try
+            {
+                _cts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Already stopped on its own
+            }
         }
 
         /// <summary>
@@ -84,9 +102,15 @@ namespace LGSTrayHID
         /// </summary>
         public void OnDisconnected()
         {
-            if (_lastBattery is not { status: not PowerSupplyStatus.POWER_SUPPLY_STATUS_DISCHARGING } battery) { return; }
+            lock (_publishLock)
+            {
+                if (_lastBattery is { status: not PowerSupplyStatus.POWER_SUPPLY_STATUS_DISCHARGING } battery)
+                {
+                    PublishBattery(new(battery.batteryPercentage, PowerSupplyStatus.POWER_SUPPLY_STATUS_UNKNOWN, battery.batteryMVolt));
+                }
 
-            PublishBattery(new(battery.batteryPercentage, PowerSupplyStatus.POWER_SUPPLY_STATUS_UNKNOWN, battery.batteryMVolt));
+                _isDisconnected = true;
+            }
         }
 
         private async Task RunAsync(CancellationToken cancellationToken)
@@ -99,8 +123,9 @@ namespace LGSTrayHID
                     if (result == InitResult.IGNORED) { return; }
                     if (result == InitResult.READY) { break; }
 
-                    await WaitAsync(GlobalSettings.RetryTime, cancellationToken);
+                    await WaitAsync(GetRetryTime(), cancellationToken);
                 }
+                _failedAttempts = 0;
 
                 HidppManagerContext.Instance.SignalDeviceEvent(
                     IPCMessageType.INIT,
@@ -116,6 +141,8 @@ namespace LGSTrayHID
 
                     if (battery is BatteryUpdateReturn value)
                     {
+                        _failedAttempts = 0;
+
                         // Always publish, even without a change. If a device was connected via cable in the meantime, then
                         // the last known state of this connection is not the one that is displayed.
                         PublishBattery(value);
@@ -123,7 +150,7 @@ namespace LGSTrayHID
 
                     await WaitAsync(battery?.status switch
                     {
-                        null => GlobalSettings.RetryTime,
+                        null => GetRetryTime(),
                         PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING => Math.Min(GlobalSettings.PollPeriod, MAX_CHARGING_POLL_PERIOD),
                         _ => GlobalSettings.PollPeriod,
                     }, cancellationToken);
@@ -134,6 +161,21 @@ namespace LGSTrayHID
             {
                 DiagnosticLog.Write($"{_parent.Key}/{_deviceIdx} error: {e}");
             }
+            finally
+            {
+                _cts?.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Increases with each failed attempt, the device could be turned off for days. <see cref="Wake"/> resets it.
+        /// </summary>
+        private int GetRetryTime()
+        {
+            long retryTime = (long)GlobalSettings.RetryTime << Math.Min(_failedAttempts, 6);
+            _failedAttempts++;
+
+            return (int)Math.Min(retryTime, Math.Max(MAX_RETRY_TIME, GlobalSettings.RetryTime));
         }
 
         private async Task WaitAsync(int seconds, CancellationToken cancellationToken)
@@ -150,30 +192,44 @@ namespace LGSTrayHID
                 return;
             }
 
+            _failedAttempts = 0;
+
             // Devices are not immediately responsive after connecting. Also limits the rate of updates.
             await Task.Delay(SETTLE_TIME, cancellationToken);
         }
 
         private void PublishBattery(BatteryUpdateReturn battery)
         {
-            _lastBattery = battery;
-            DiagnosticLog.Write($"{_parent.Key}/{_deviceIdx} {DeviceName}: {battery.batteryPercentage}% {battery.batteryMVolt}mV {battery.status}");
+            lock (_publishLock)
+            {
+                if (_isDisconnected) { return; }
 
-            HidppManagerContext.Instance.SignalDeviceEvent(
-                IPCMessageType.UPDATE,
-                new UpdateMessage(Identifier, battery.batteryPercentage, battery.status, battery.batteryMVolt, DateTimeOffset.Now)
-            );
+                _lastBattery = battery;
+                DiagnosticLog.Write($"{_parent.Key}/{_deviceIdx} {DeviceName}: {battery.batteryPercentage}% {battery.batteryMVolt}mV {battery.status}");
+
+                HidppManagerContext.Instance.SignalDeviceEvent(
+                    IPCMessageType.UPDATE,
+                    new UpdateMessage(Identifier, battery.batteryPercentage, battery.status, battery.batteryMVolt, DateTimeOffset.Now)
+                );
+            }
         }
 
+        /// <returns>null if the device is not available or if it does not support the function</returns>
         public async Task<Hidpp20?> RequestAsync(byte featureIdx, byte function, byte param0 = 0, byte param1 = 0, byte param2 = 0)
         {
+            return (await TryRequestAsync(featureIdx, function, param0, param1, param2)).Message;
+        }
+
+        private async Task<Hidpp20Result> TryRequestAsync(byte featureIdx, byte function, byte param0 = 0, byte param1 = 0, byte param2 = 0)
+        {
+            Hidpp20Result result = default;
             for (int i = 0; i < REQUEST_ATTEMPTS; i++)
             {
-                var ret = await _parent.RequestAsync(_deviceIdx, featureIdx, function, param0, param1, param2);
-                if (ret != null) { return ret; }
+                result = await _parent.RequestAsync(_deviceIdx, featureIdx, function, param0, param1, param2);
+                if (result.Message != null || result.IsRefused) { break; }
             }
 
-            return null;
+            return result;
         }
 
         /// <summary>
@@ -230,10 +286,11 @@ namespace LGSTrayHID
                 return InitResult.IGNORED;
             }
 
+            // Voltage is last, the percentage is only an estimate there. Same order as the linux driver.
             (ushort, Func<HidppDevice, Task<BatteryUpdateReturn?>>)[] batteryFeatures = [
                 (0x1000, Battery1000.GetBatteryAsync),
-                (0x1001, Battery1001.GetBatteryAsync),
                 (0x1004, Battery1004.GetBatteryAsync),
+                (0x1001, Battery1001.GetBatteryAsync),
             ];
 
             foreach (var (featureId, getBatteryAsync) in batteryFeatures)
@@ -274,11 +331,17 @@ namespace LGSTrayHID
             if (info.Length < 15) { return GetNameHash(DeviceName); }
 
             bool serialNumberSupported = (info[14] & 0x1) == 0x1;
-            if (serialNumberSupported
-                && await RequestAsync(featureIdx, 0x02) is Hidpp20 serial
-                && serial.GetParams().Length >= 11)
+            if (serialNumberSupported)
             {
-                return Convert.ToHexString(serial.GetParams()[..11]);
+                var result = await TryRequestAsync(featureIdx, 0x02);
+                if (result.Message is Hidpp20 serial && serial.GetParams().Length >= 11)
+                {
+                    return Convert.ToHexString(serial.GetParams()[..11]);
+                }
+
+                // Try again later if there was no response, or the device would show up with a different id. If it does not
+                // want to tell its serial number then that will not change.
+                if (result.Message == null && !result.IsRefused) { return null; }
             }
 
             return $"{Convert.ToHexString(info, 1, 4)}-{Convert.ToHexString(info, 7, 5)}";

@@ -17,8 +17,11 @@ namespace LGSTrayUI
         private readonly ISubscriber<IPCMessage> _subscriber;
 
         public ObservableCollection<LogiDeviceViewModel> Devices { get; } = [];
-        // Called by the webserver, the collection itself may only be used from the UI thread
-        public IEnumerable<LogiDevice> GetDevices() => Application.Current.Dispatcher.Invoke(() => Devices.ToArray());
+
+        // The collection itself may only be used from the UI thread. This is for the webserver, which should not have to
+        // wait for the UI, especially not while the app is shutting down.
+        private volatile LogiDevice[] _devicesSnapshot = [];
+        public IEnumerable<LogiDevice> GetDevices() => _devicesSnapshot;
 
         public LogiDeviceCollection(
             UserSettingsWrapper userSettings,
@@ -29,6 +32,8 @@ namespace LGSTrayUI
             _userSettings = userSettings;
             _logiDeviceViewModelFactory = logiDeviceViewModelFactory;
             _subscriber = subscriber;
+
+            Devices.CollectionChanged += (_, _) => _devicesSnapshot = [.. Devices];
 
             _subscriber.Subscribe(x =>
             {
@@ -76,7 +81,7 @@ namespace LGSTrayUI
         {
             // The same device can show up twice in a short time (via receiver and via cable), so the check for an
             // existing device has to be on the UI thread as well.
-            Application.Current.Dispatcher.BeginInvoke(() =>
+            Application.Current?.Dispatcher.BeginInvoke(() =>
             {
                 var device = Devices.FirstOrDefault(x => x.DeviceId == initMessage.deviceId);
                 if (device != null)
@@ -91,7 +96,7 @@ namespace LGSTrayUI
 
         public void OnUpdateMessage(UpdateMessage updateMessage)
         {
-            Application.Current.Dispatcher.BeginInvoke(() =>
+            Application.Current?.Dispatcher.BeginInvoke(() =>
             {
                 var device = Devices.FirstOrDefault(dev => dev.DeviceId == updateMessage.deviceId);
                 if (device == null) { return; }

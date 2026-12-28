@@ -142,7 +142,7 @@ namespace LGSTrayCore.Managers
                 catch (Exception e)
                 {
                     Debug.WriteLine($"Failed to receive device events: {e}");
-                    await Task.Delay(1000);
+                    await Task.Delay(1000, _cts.Token).ContinueWith(_ => { }, TaskScheduler.Default);
                 }
             }
         }

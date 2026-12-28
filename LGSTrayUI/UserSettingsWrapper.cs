@@ -5,6 +5,16 @@ namespace LGSTrayUI
 {
     public partial class UserSettingsWrapper : ObservableObject
     {
+        public UserSettingsWrapper()
+        {
+            // Settings are stored per version, take over those of the previous one
+            if (!Properties.Settings.Default.UpgradeRequired) { return; }
+
+            Properties.Settings.Default.Upgrade();
+            Properties.Settings.Default.UpgradeRequired = false;
+            Properties.Settings.Default.Save();
+        }
+
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "")]
         public StringCollection SelectedDevices => Properties.Settings.Default.SelectedDevices;
 

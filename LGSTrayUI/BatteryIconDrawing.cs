@@ -122,17 +122,21 @@ namespace LGSTrayUI
             using Bitmap b = new(ImageSize, ImageSize);
             using Graphics g = Graphics.FromImage(b);
 
+            using Font font = new("Segoe UI", (int)(0.8 * ImageSize), GraphicsUnit.Pixel);
+            using SolidBrush brush = new(GetDeviceColor(device));
+            using StringFormat format = new(StringFormatFlags.FitBlackBox, 0)
+            {
+                LineAlignment = StringAlignment.Center,
+                Alignment = StringAlignment.Center,
+            };
+
             string displayString = (device.BatteryPercentage < 0) ? "?" : $"{device.BatteryPercentage:f0}";
             g.DrawString(
                 displayString,
-                new Font("Segoe UI", (int)(0.8 * ImageSize), GraphicsUnit.Pixel),
-                new SolidBrush(GetDeviceColor(device)),
+                font,
+                brush,
                 ImageSize / 2, ImageSize / 2,
-                new(StringFormatFlags.FitBlackBox, 0)
-                {
-                    LineAlignment = StringAlignment.Center,
-                    Alignment = StringAlignment.Center,
-                }
+                format
             );
             g.CompositingMode = CompositingMode.SourceOver;
             g.CompositingQuality = CompositingQuality.HighQuality;

@@ -46,6 +46,9 @@ jobs:
         $ErrorActionPreference = "Stop"
         $dir = Resolve-Path ".\bin\Release\publish\win-x64\$env:PROFILE_DIR"
         Get-ChildItem $dir | Format-Table Name, Length
+        foreach ($zip in Get-ChildItem .\bin\Release\publish\*.zip) {
+          if ((tar -tf $zip.FullName) -notcontains "LICENSE.txt") { throw "No license in $zip" }
+        }
         (Get-Content "$dir\appsettings.toml") -replace "diagnosticLog = false", "diagnosticLog = true" | Set-Content "$dir\appsettings.toml"
         Start-Process "$dir\LGSTray.exe"
         Start-Sleep 15
@@ -55,12 +58,14 @@ jobs:
           if (!(Select-String -Path "$dir\LGSTrayHID.log" -Pattern "Started, hidapi .* hotplug: ok")) { throw "hidapi is not working" }
 
           # Stand in for a device: an InitMessage and an UpdateMessage (55.5%, charging) sent at once, as the daemon would
-          $pipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", "LGSTray-$((Get-Process LGSTray).Id)", "Out")
+          $pipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", "LGSTray-$((Get-Process LGSTray).Id)", "Out", "CurrentUserOnly")
           $pipe.Connect(5000)
           $pipe.Write([Convert]::FromBase64String("GQAAAJIAlKdjaS10ZXN0q0NJICYgPHRlc3Q+wwMpAAAAkgGWp2NpLXRlc3TLQEvAAAAAAAABzQ88ktb/aVc1pQDLv/AAAAAAAAA="))
           $pipe.Dispose()
           Start-Sleep 2
-          (Invoke-WebRequest http://localhost:12321/devices -UseBasicParsing -TimeoutSec 10).Content
+          $page = (Invoke-WebRequest http://localhost:12321/devices -UseBasicParsing -TimeoutSec 10).Content
+          $page
+          if (!$page.Contains("CI &amp; &lt;test&gt;") -or $page.Contains("<test>")) { throw "Device name is not encoded" }
           $device = [xml](Invoke-WebRequest http://localhost:12321/device/ci-test -UseBasicParsing -TimeoutSec 10).Content
           $device.xml | Format-List
           if ($device.xml.device_name -ne "CI & <test>" -or $device.xml.battery_percent -ne "55.50" -or $device.xml.charging -ne "True") { throw "Device was not updated" }
@@ -78,6 +83,22 @@ jobs:
           Stop-Process -Name LGSTray
           Start-Sleep 8
           if (Get-Process LGSTrayHID -ErrorAction SilentlyContinue) { throw "LGSTrayHID is still running" }
+
+          # Settings of the previous version have to be taken over
+          $config = Get-ChildItem "$env:LOCALAPPDATA\LGSTray*" -Recurse -Filter user.config | Sort-Object LastWriteTime | Select-Object -Last 1
+          $config.FullName
+          $xml = [xml](Get-Content $config.FullName)
+          $xml.configuration.userSettings.FirstChild.InnerXml = '<setting name="SelectedDevices" serializeAs="Xml"><value><ArrayOfString><string>ci-old-device</string></ArrayOfString></value></setting>'
+          $settingsDir = $config.Directory.Parent.FullName
+          Remove-Item $config.Directory.FullName -Recurse
+          New-Item "$settingsDir\3.0.3.0" -ItemType Directory | Out-Null
+          $xml.Save("$settingsDir\3.0.3.0\user.config")
+          Start-Process "$dir\LGSTray.exe"
+          Start-Sleep 10
+          $page = (Invoke-WebRequest http://localhost:12321/devices -UseBasicParsing -TimeoutSec 10).Content
+          Stop-Process -Name LGSTray
+          if (!$page.Contains("ci-old-device")) { throw "Settings were not taken over" }
+          Start-Sleep 8
         } finally {
           Get-Content "$dir\*.log" -ErrorAction SilentlyContinue
           Get-WinEvent -FilterHashtable @{LogName="Application"; ProviderName=".NET Runtime"} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message

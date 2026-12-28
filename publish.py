@@ -32,6 +32,7 @@ def create_zip(zipPath, zipFolder):
     with zipfile.ZipFile(zipPath, 'w', zipfile.ZIP_DEFLATED) as zip:
         for file in file_list(zipFolder):
             zip.write(file, os.path.basename(file))
+        zip.write('LICENSE', 'LICENSE.txt')
 
 class PublishHelper:
     def __init__(self, publish_root, no_zip):

@@ -137,7 +137,7 @@ namespace LGSTrayCore.Managers
                 }));
             }
 
-            LoadDevices();
+            LoadDevices(ws);
         }
 
         public Task StopAsync(CancellationToken cancellationToken)
@@ -147,9 +147,9 @@ namespace LGSTrayCore.Managers
             return Task.CompletedTask;
         }
 
-        public void LoadDevices()
+        private static void LoadDevices(WebsocketClient? ws)
         {
-            _ws?.Send(JsonConvert.SerializeObject(new
+            ws?.Send(JsonConvert.SerializeObject(new
             {
                 msgId = "",
                 verb = "GET",
@@ -172,7 +172,7 @@ namespace LGSTrayCore.Managers
                         break;
                     case "/devices/state/changed":
                         // Device (dis)connected or switched between wireless and cable
-                        LoadDevices();
+                        LoadDevices(_ws);
                         break;
                     case "/battery/state/changed":
                     case { } when BatteryDeviceStateRegex().IsMatch(ghubmsg.Path):
@@ -228,18 +228,23 @@ namespace LGSTrayCore.Managers
             _deviceEventBus.Publish(new UpdateMessage(
                 deviceId,
                 (double?)payload["percentage"] ?? -1,
-                ((bool?)payload["charging"] ?? false) ? PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING : PowerSupplyStatus.POWER_SUPPLY_STATUS_NOT_CHARGING,
+                (bool?)payload["charging"] switch
+                {
+                    true => PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING,
+                    false => PowerSupplyStatus.POWER_SUPPLY_STATUS_NOT_CHARGING,
+                    null => PowerSupplyStatus.POWER_SUPPLY_STATUS_UNKNOWN,
+                },
                 0,
                 DateTime.Now,
                 (double?)payload["mileage"] ?? -1
             ));
         }
 
-        public async void RediscoverDevices()
+        public void RediscoverDevices()
         {
-            using var cts = new CancellationTokenSource();
-            await StopAsync(cts.Token);
-            await StartAsync(cts.Token);
+            // Both only trigger the work and are completed on return
+            _ = StopAsync(CancellationToken.None);
+            _ = StartAsync(CancellationToken.None);
         }
     }
 }

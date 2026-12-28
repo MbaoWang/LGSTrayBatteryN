@@ -1,5 +1,9 @@
 ﻿namespace LGSTrayHID
 {
+    /// <param name="Message">null if there was no usable response</param>
+    /// <param name="IsRefused">The device itself declined the request, trying again will not change that</param>
+    public readonly record struct Hidpp20Result(Hidpp20? Message, bool IsRefused);
+
     public readonly struct Hidpp20
     {
         private readonly byte[] _data;

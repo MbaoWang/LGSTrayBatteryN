@@ -91,10 +91,16 @@ public partial class App : Application
 
     private void CrashHandler(object sender, UnhandledExceptionEventArgs args)
     {
-        Exception e = (Exception)args.ExceptionObject;
         long unixTime = DateTimeOffset.Now.ToUnixTimeSeconds();
 
-        using StreamWriter writer = new($"./crashlog_{unixTime}.log", false);
-        writer.WriteLine(e.ToString());
+        try
+        {
+            using StreamWriter writer = new($"./crashlog_{unixTime}.log", false);
+            writer.WriteLine(args.ExceptionObject);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Folder is not writable, do not hide the actual exception
+        }
     }
 }

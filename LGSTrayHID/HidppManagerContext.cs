@@ -34,6 +34,8 @@ namespace LGSTrayHID
 
         private readonly Channel<ManagerEvent> _events = Channel.CreateUnbounded<ManagerEvent>();
         private readonly Dictionary<string, HidppDevices> _deviceByPath = new(StringComparer.OrdinalIgnoreCase);
+        // Interfaces that are not needed because their device already has one of that type
+        private readonly Dictionary<string, HidppDevices> _redundantPaths = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, HidppDevices> _deviceByKey = new(StringComparer.OrdinalIgnoreCase);
 
         private DateTimeOffset _nextScan = DateTimeOffset.MinValue;
@@ -149,6 +151,7 @@ namespace LGSTrayHID
                     break;
 
                 case InterfaceLeft { Path: var path }:
+                    _redundantPaths.Remove(path);
                     if (_deviceByPath.TryGetValue(path, out var leftDevice))
                     {
                         RemoveDevice(leftDevice);
@@ -159,8 +162,6 @@ namespace LGSTrayHID
                     if (_deviceByPath.ContainsValue(lostDevice))
                     {
                         RemoveDevice(lostDevice);
-                        // Could still be attached, e.g. handles are invalid after system resume
-                        ScheduleRescan();
                     }
                     break;
             }
@@ -215,7 +216,7 @@ namespace LGSTrayHID
         private bool TryOpen(HidInterface hidInterface)
         {
             if (hidInterface.MessageType is not (HidppMessageType.SHORT or HidppMessageType.LONG)) { return true; }
-            if (_deviceByPath.ContainsKey(hidInterface.Path)) { return true; }
+            if (_deviceByPath.ContainsKey(hidInterface.Path) || _redundantPaths.ContainsKey(hidInterface.Path)) { return true; }
 
             var endpoint = HidEndpoint.Open(hidInterface.Path);
             if (endpoint == null)
@@ -231,15 +232,16 @@ namespace LGSTrayHID
                 _deviceByKey[key] = device;
             }
 
-            _deviceByPath[hidInterface.Path] = device;
-
-            DiagnosticLog.Write($"Opened {hidInterface.MessageType} {hidInterface.Path} as {key}");
             if (!device.TryAddEndpoint(endpoint, hidInterface.MessageType))
             {
                 DiagnosticLog.Write($"{key} already has a {hidInterface.MessageType} endpoint, ignoring {hidInterface.Path}");
                 endpoint.Close();
+                _redundantPaths[hidInterface.Path] = device;
+                return true;
             }
 
+            DiagnosticLog.Write($"Opened {hidInterface.MessageType} {hidInterface.Path} as {key}");
+            _deviceByPath[hidInterface.Path] = device;
             return true;
         }
 
@@ -266,12 +268,18 @@ namespace LGSTrayHID
             DiagnosticLog.Write($"Removed {device.Key}");
 
             _deviceByKey.Remove(device.Key);
-            foreach (var path in _deviceByPath.Where(x => x.Value == device).Select(x => x.Key).ToArray())
+            foreach (var paths in new[] { _deviceByPath, _redundantPaths })
             {
-                _deviceByPath.Remove(path);
+                foreach (var path in paths.Where(x => x.Value == device).Select(x => x.Key).ToArray())
+                {
+                    paths.Remove(path);
+                }
             }
 
             device.Dispose();
+
+            // Parts of it could still be attached, e.g. handles are invalid after system resume
+            ScheduleRescan();
 
             // An unplugged charging cable means that the same device is about to come back via its receiver
             foreach (var otherDevice in _deviceByKey.Values)
