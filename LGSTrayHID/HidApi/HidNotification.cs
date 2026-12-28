@@ -82,7 +82,8 @@ namespace LGSTrayHID.HidApi
             // An exception must not get back to the native caller, it would end the process
             try
             {
-                if (eventData == null || eventData->FilterType != CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE) { return 0; }
+                if (eventData == null || eventDataSize < sizeof(NotifyEventData)) { return 0; }
+                if (eventData->FilterType != CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE) { return 0; }
 
                 string path = new(&eventData->SymbolicLink);
                 switch (action)

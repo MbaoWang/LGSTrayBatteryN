@@ -21,6 +21,8 @@ namespace LGSTrayHID
         // All interfaces of a device arrive shortly after each other
         private static readonly TimeSpan ARRIVAL_DELAY = TimeSpan.FromMilliseconds(200);
         private const int MAX_ARRIVAL_SCANS = 10;
+        // A device that worked for this long is not one that can be opened, but fails right after that
+        private static readonly TimeSpan STABLE_TIME = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan RESCAN_DELAY = TimeSpan.FromSeconds(1);
 
         // Container id that windows gives to everything that is not removable from the computer
@@ -170,6 +172,12 @@ namespace LGSTrayHID
                 case DeviceLost { Device: var lostDevice }:
                     if (_deviceByPath.ContainsValue(lostDevice))
                     {
+                        // E.g. resume of the system. Only slow down for repeated failures, no matter how often this happens.
+                        if (lostDevice.Uptime >= STABLE_TIME)
+                        {
+                            _failedScans = 0;
+                        }
+
                         RemoveDevice(lostDevice);
                     }
                     break;

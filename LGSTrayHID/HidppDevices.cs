@@ -59,6 +59,9 @@ namespace LGSTrayHID
 
         public string Key { get; }
 
+        private readonly long _createdAt = Environment.TickCount64;
+        public TimeSpan Uptime => TimeSpan.FromMilliseconds(Environment.TickCount64 - _createdAt);
+
         public HidppDevices(string key, Action<HidppDevices> onLost)
         {
             Key = key;
@@ -281,7 +284,7 @@ namespace LGSTrayHID
             // Only receivers have this register. Ask for it first, a receiver that also responds to HID++ 2.0 requests
             // should not be mistaken for a directly connected device.
             var flags = await RequestReceiverAsync(0x81, 0x00);
-            if (flags == null && await TryAddDirectDeviceAsync()) { return true; }
+            if (flags == null && _deviceCollection.IsEmpty && await TryAddDirectDeviceAsync()) { return true; }
 
             // Make sure that the receiver notifies us of (dis)connecting devices, without touching the other flags.
             if (flags != null && (flags[5] & 0x01) == 0)

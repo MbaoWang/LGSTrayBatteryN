@@ -38,6 +38,9 @@ namespace LGSTrayUI
 
         private LogiDeviceIcon? taskbarIcon;
 
+        // Name is not known before that, for devices that were selected previously
+        private bool _isInitialised = false;
+
         public LogiDeviceViewModel(LogiDeviceIconFactory logiDeviceIconFactory, LowBatteryReminder lowBatteryReminder)
         {
             _logiDeviceIconFactory = logiDeviceIconFactory;
@@ -67,6 +70,7 @@ namespace LGSTrayUI
             DeviceName = initMessage.deviceName;
             HasBattery = initMessage.hasBattery;
             DeviceType = initMessage.deviceType;
+            _isInitialised = true;
         }
 
         public void UpdateState(UpdateMessage updateMessage)
@@ -82,10 +86,12 @@ namespace LGSTrayUI
             BatteryMileage = updateMessage.Mileage;
             LastUpdate = updateMessage.updateTime;
 
-            if (_lowBatteryReminder.ShouldRemind(updateMessage.batteryPercentage, updateMessage.powerSupplyStatus))
+            // Only selected devices have an icon. Others do not count as reminded, they could be selected later on.
+            if (taskbarIcon != null
+                && _isInitialised
+                && _lowBatteryReminder.ShouldRemind(updateMessage.batteryPercentage, updateMessage.powerSupplyStatus))
             {
-                // Only selected devices have an icon
-                taskbarIcon?.ShowLowBattery();
+                taskbarIcon.ShowLowBattery();
             }
         }
     }

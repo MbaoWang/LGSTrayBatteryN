@@ -26,8 +26,10 @@ jobs:
     - name: Publish
       run: |
         $suffix = ""
-        if ($env:GITHUB_REF -match "^refs/tags/v[\d.]+(-.+)?$") {
-          $suffix = "$($Matches[1])"
+        if ($env:GITHUB_REF -match "^refs/tags/v([\d.]+)(-.+)?$") {
+          $suffix = "$($Matches[2])"
+          $version = (Select-Xml -Path LGSTrayUI\LGSTrayUI.csproj -XPath "//VersionPrefix").Node.InnerText
+          if ($Matches[1] -ne $version) { throw "Tag is for version $($Matches[1]), but the project is $version" }
         } elseif ($env:GITHUB_REF -ne "refs/heads/main") {
           $suffix = "-test.$env:GITHUB_RUN_NUMBER"
         }

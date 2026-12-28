@@ -137,7 +137,8 @@ namespace LGSTrayUI
 
         public void ShowLowBattery()
         {
-            taskbarIcon.ShowBalloonTip("Low battery", $"{_device.DeviceName} is at {_device.BatteryPercentage:f0}%", BalloonIcon.Warning);
+            // Rounded down, 9.6% is below a threshold of 10%
+            taskbarIcon.ShowBalloonTip("Low battery", $"{_device.DeviceName} is at {Math.Floor(_device.BatteryPercentage)}%", BalloonIcon.Warning);
         }
 
         private void DrawBatteryIcon()
