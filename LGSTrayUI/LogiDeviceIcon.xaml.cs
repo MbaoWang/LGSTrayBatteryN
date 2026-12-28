@@ -135,6 +135,11 @@ namespace LGSTrayUI
             }
         }
 
+        public void ShowLowBattery()
+        {
+            taskbarIcon.ShowBalloonTip("Low battery", $"{_device.DeviceName} is at {_device.BatteryPercentage:f0}%", BalloonIcon.Warning);
+        }
+
         private void DrawBatteryIcon()
         {
             _ = Dispatcher.BeginInvoke(() =>

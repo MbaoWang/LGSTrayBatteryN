@@ -14,6 +14,7 @@ public class AppSettings
 public class UISettings
 {
     public bool EnableRichToolTips { get; set; }
+    public int LowBatteryThreshold { get; set; } = 20;
 }
 
 public class HttpServerSettings

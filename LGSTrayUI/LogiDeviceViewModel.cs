@@ -1,7 +1,9 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using Hardcodet.Wpf.TaskbarNotification;
 using LGSTrayCore;
+using LGSTrayPrimitives;
 using LGSTrayPrimitives.MessageStructs;
+using Microsoft.Extensions.Options;
 using System;
 
 namespace LGSTrayUI
@@ -9,15 +11,17 @@ namespace LGSTrayUI
     public class LogiDeviceViewModelFactory
     {
         private readonly LogiDeviceIconFactory _logiDeviceIconFactory;
+        private readonly AppSettings _appSettings;
 
-        public LogiDeviceViewModelFactory(LogiDeviceIconFactory logiDeviceIconFactory)
+        public LogiDeviceViewModelFactory(LogiDeviceIconFactory logiDeviceIconFactory, IOptions<AppSettings> appSettings)
         {
             _logiDeviceIconFactory = logiDeviceIconFactory;
+            _appSettings = appSettings.Value;
         }
 
         public LogiDeviceViewModel CreateViewModel(Action<LogiDeviceViewModel>? config = null)
         {
-            LogiDeviceViewModel output = new(_logiDeviceIconFactory);
+            LogiDeviceViewModel output = new(_logiDeviceIconFactory, new(_appSettings.UI.LowBatteryThreshold));
             config?.Invoke(output);
 
             return output;
@@ -27,15 +31,17 @@ namespace LGSTrayUI
     public partial class LogiDeviceViewModel : LogiDevice
     {
         private readonly LogiDeviceIconFactory _logiDeviceIconFactory;
+        private readonly LowBatteryReminder _lowBatteryReminder;
 
         [ObservableProperty]
         private bool _isChecked = false;
 
         private LogiDeviceIcon? taskbarIcon;
 
-        public LogiDeviceViewModel(LogiDeviceIconFactory logiDeviceIconFactory)
+        public LogiDeviceViewModel(LogiDeviceIconFactory logiDeviceIconFactory, LowBatteryReminder lowBatteryReminder)
         {
             _logiDeviceIconFactory = logiDeviceIconFactory;
+            _lowBatteryReminder = lowBatteryReminder;
         }
 
         partial void OnIsCheckedChanged(bool oldValue, bool newValue)
@@ -75,6 +81,12 @@ namespace LGSTrayUI
             BatteryVoltage = Math.Max(updateMessage.batteryMVolt, 0) / 1000.0;
             BatteryMileage = updateMessage.Mileage;
             LastUpdate = updateMessage.updateTime;
+
+            if (_lowBatteryReminder.ShouldRemind(updateMessage.batteryPercentage, updateMessage.powerSupplyStatus))
+            {
+                // Only selected devices have an icon
+                taskbarIcon?.ShowLowBattery();
+            }
         }
     }
 }

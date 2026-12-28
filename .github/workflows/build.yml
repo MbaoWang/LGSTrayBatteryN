@@ -109,8 +109,26 @@ jobs:
           Start-Process "$dir\LGSTray.exe"
           Start-Sleep 10
           $page = (Invoke-WebRequest http://localhost:12321/devices -UseBasicParsing -TimeoutSec 10).Content
-          Stop-Process -Name LGSTray
           if (!$page.Contains("ci-old-device")) { throw "Settings were not taken over" }
+
+          # The battery of that device is at 15%, which shows a notification
+          $pipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", "LGSTray-$((Get-Process LGSTray).Id)", "Out", "CurrentUserOnly")
+          $pipe.Connect(5000)
+          $pipe.Write([Convert]::FromBase64String("HAAAAJIAlK1jaS1vbGQtZGV2aWNlqENJIG1vdXNlwwMvAAAAkgGWrWNpLW9sZC1kZXZpY2XLQC4AAAAAAAAAzQ50ktb/aVc1pQDLv/AAAAAAAAA="))
+          $pipe.Dispose()
+          Start-Sleep 5
+          $device = [xml](Invoke-WebRequest http://localhost:12321/device/ci-old-device -UseBasicParsing -TimeoutSec 10).Content
+          if ($device.xml.battery_percent -ne "15.00") { throw "Device was not updated" }
+          if (Test-Path "$dir\crashlog_*.log") { throw "LGSTray crashed" }
+          # Only for information, depends on the shell of the virtual machine
+          $found = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Notifications\wpndatabase*" -ErrorAction SilentlyContinue | Where-Object {
+            $stream = [IO.File]::Open($_.FullName, "Open", "Read", "ReadWrite, Delete")
+            $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::Latin1)
+            $reader.ReadToEnd().Contains("CI mouse is at 15%")
+            $reader.Dispose()
+          }
+          Write-Output "Low battery notification found: $([bool]$found), explorer running: $([bool](Get-Process explorer -ErrorAction SilentlyContinue))"
+          Stop-Process -Name LGSTray
           Start-Sleep 8
         } finally {
           Get-Content "$dir\*.log" -ErrorAction SilentlyContinue
