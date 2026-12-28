@@ -7,9 +7,9 @@ namespace LGSTrayHID.HidApi
     /// Owns an opened HID interface.
     /// </summary>
     /// <remarks>
-    /// Uses separate handles for reading and writing. Each hidapi handle stores its last error, which is freed without
-    /// any locking at the start of both hid_read_timeout and hid_write, so sharing one between two threads can corrupt
-    /// the heap. A common lock is no alternative: the read thread waits in hidapi for nearly all of the time.
+    /// Uses separate handles for reading and writing, as hidapi does not promise that a handle can be used by several
+    /// threads. Before 0.15 doing so could corrupt the heap. A common lock is no alternative: the read thread waits in
+    /// hidapi for nearly all of the time.
     /// </remarks>
     internal sealed class HidEndpoint
     {

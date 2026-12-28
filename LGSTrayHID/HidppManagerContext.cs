@@ -4,21 +4,23 @@ using System.Text.RegularExpressions;
 using System.Threading.Channels;
 
 using static LGSTrayHID.HidApi.HidApi;
-using static LGSTrayHID.HidApi.HidApiHotPlug;
 
 namespace LGSTrayHID
 {
     /// <summary>
-    /// Tracks which HID++ capable interfaces are attached. All state is owned by a single loop, hotplug callbacks and
-    /// failing devices only post events to it.
+    /// Tracks which HID++ capable interfaces are attached. All state is owned by a single loop, notifications of the
+    /// system and failing devices only post events to it.
     /// </summary>
     public sealed partial class HidppManagerContext
     {
         private const ushort LOGITECH_VID = 0x046D;
 
-        // Hotplug notifications can be missed (e.g. device is briefly not openable, or system resume), so also look
-        // for new devices every now and then.
+        // Do not only rely on notifications, also look for new devices every now and then
         private static readonly TimeSpan SCAN_PERIOD = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan SCAN_PERIOD_WITHOUT_NOTIFICATIONS = TimeSpan.FromSeconds(5);
+        // All interfaces of a device arrive shortly after each other
+        private static readonly TimeSpan ARRIVAL_DELAY = TimeSpan.FromMilliseconds(200);
+        private const int MAX_ARRIVAL_SCANS = 10;
         private static readonly TimeSpan RESCAN_DELAY = TimeSpan.FromSeconds(1);
 
         // Container id that windows gives to everything that is not removable from the computer
@@ -28,7 +30,7 @@ namespace LGSTrayHID
         public static HidppManagerContext Instance => _instance;
 
         private abstract record ManagerEvent;
-        private sealed record InterfaceArrived(HidInterface Interface) : ManagerEvent;
+        private sealed record InterfaceArrived(string Path) : ManagerEvent;
         private sealed record InterfaceLeft(string Path) : ManagerEvent;
         private sealed record DeviceLost(HidppDevices Device) : ManagerEvent;
 
@@ -41,20 +43,15 @@ namespace LGSTrayHID
         private DateTimeOffset _nextScan = DateTimeOffset.MinValue;
         private int _failedScans = 0;
 
-        // Native code holds on to these, they have to be referenced for as long as the callbacks are registered or they
-        // get garbage collected and the next hotplug event terminates the process.
-        private readonly HidApiHotPlugEventCallbackFn _arrivedCallback;
-        private readonly HidApiHotPlugEventCallbackFn _leftCallback;
+        // Interfaces that have been plugged in but are not found by hidapi yet, with the number of scans left
+        private readonly Dictionary<string, int> _arrivingPaths = new(StringComparer.OrdinalIgnoreCase);
+        private TimeSpan _scanPeriod = SCAN_PERIOD;
 
         public delegate void HidppDeviceEventHandler(IPCMessageType messageType, IPCMessage message);
 
         public event HidppDeviceEventHandler? HidppDeviceEvent;
 
-        private unsafe HidppManagerContext()
-        {
-            _arrivedCallback = OnInterfaceArrived;
-            _leftCallback = OnInterfaceLeft;
-        }
+        private HidppManagerContext() { }
 
         static HidppManagerContext()
         {
@@ -66,27 +63,40 @@ namespace LGSTrayHID
             HidppDeviceEvent?.Invoke(messageType, message);
         }
 
-        // hidapi callbacks, runs on a hidapi/system thread. No hidapi calls allowed in here.
-        private unsafe int OnInterfaceArrived(HidHotPlugCallbackHandle _, HidDeviceInfo* device, HidApiHotPlugEvent __, nint ___)
+        private static bool IsLogitechPath(string path)
         {
-            _events.Writer.TryWrite(new InterfaceArrived(HidInterface.FromNative(in *device)));
-            return 0;
+            // USB: hid#vid_046d&pid_c088&..., bluetooth: hid#{...}_vid&02046d_pid&b023&...
+            return path.Contains("046D", StringComparison.OrdinalIgnoreCase);
         }
 
-        private unsafe int OnInterfaceLeft(HidHotPlugCallbackHandle _, HidDeviceInfo* device, HidApiHotPlugEvent __, nint ___)
+        // These run on a thread of the system
+        private void OnInterfaceArrived(string path)
         {
-            _events.Writer.TryWrite(new InterfaceLeft((*device).GetPath()));
-            return 0;
+            DiagnosticLog.Write($"Interface arrived: {path}");
+            if (IsLogitechPath(path))
+            {
+                _events.Writer.TryWrite(new InterfaceArrived(path));
+            }
+        }
+
+        private void OnInterfaceLeft(string path)
+        {
+            DiagnosticLog.Write($"Interface left: {path}");
+            if (IsLogitechPath(path))
+            {
+                _events.Writer.TryWrite(new InterfaceLeft(path));
+            }
         }
 
         public void Start(CancellationToken cancellationToken)
         {
-            unsafe
+            bool hasNotifications = HidNotification.Register(OnInterfaceArrived, OnInterfaceLeft);
+            if (!hasNotifications)
             {
-                int arrivedRet = HidHotplugRegisterCallback(LOGITECH_VID, 0x00, HidApiHotPlugEvent.HID_API_HOTPLUG_EVENT_DEVICE_ARRIVED, HidApiHotPlugFlag.HID_API_HOTPLUG_ENUMERATE, _arrivedCallback, IntPtr.Zero, (int*)IntPtr.Zero);
-                int leftRet = HidHotplugRegisterCallback(LOGITECH_VID, 0x00, HidApiHotPlugEvent.HID_API_HOTPLUG_EVENT_DEVICE_LEFT, HidApiHotPlugFlag.NONE, _leftCallback, IntPtr.Zero, (int*)IntPtr.Zero);
-                DiagnosticLog.Write($"Started, hidapi {HidVersion()}, hotplug: {(arrivedRet == 0 && leftRet == 0 ? "ok" : "failed")}");
+                _scanPeriod = SCAN_PERIOD_WITHOUT_NOTIFICATIONS;
             }
+
+            DiagnosticLog.Write($"Started, hidapi {HidVersion()}, hotplug: {(hasNotifications ? "ok" : "failed")}");
 
             _ = Task.Run(() => RunAsync(cancellationToken), CancellationToken.None);
         }
@@ -142,15 +152,14 @@ namespace LGSTrayHID
         {
             switch (managerEvent)
             {
-                case InterfaceArrived { Interface: var hidInterface }:
+                case InterfaceArrived { Path: var path }:
                     _failedScans = 0;
-                    if (!TryOpen(hidInterface))
-                    {
-                        ScheduleRescan();
-                    }
+                    _arrivingPaths[path] = MAX_ARRIVAL_SCANS;
+                    ScanIn(ARRIVAL_DELAY);
                     break;
 
                 case InterfaceLeft { Path: var path }:
+                    _arrivingPaths.Remove(path);
                     _redundantPaths.Remove(path);
                     if (_deviceByPath.TryGetValue(path, out var leftDevice))
                     {
@@ -173,16 +182,21 @@ namespace LGSTrayHID
             var delay = RESCAN_DELAY * Math.Pow(2, Math.Min(_failedScans, 6));
             _failedScans++;
 
-            var rescanAt = DateTimeOffset.UtcNow + ((delay < SCAN_PERIOD) ? delay : SCAN_PERIOD);
-            if (rescanAt < _nextScan)
+            ScanIn((delay < _scanPeriod) ? delay : _scanPeriod);
+        }
+
+        private void ScanIn(TimeSpan delay)
+        {
+            var scanAt = DateTimeOffset.UtcNow + delay;
+            if (scanAt < _nextScan)
             {
-                _nextScan = rescanAt;
+                _nextScan = scanAt;
             }
         }
 
         private void Scan()
         {
-            _nextScan = DateTimeOffset.UtcNow + SCAN_PERIOD;
+            _nextScan = DateTimeOffset.UtcNow + _scanPeriod;
 
             // Only looks for new interfaces. Removal is detected by read errors, a failed enumeration should not drop
             // devices that are still working.
@@ -190,6 +204,21 @@ namespace LGSTrayHID
             foreach (var hidInterface in Enumerate())
             {
                 success &= TryOpen(hidInterface);
+                _arrivingPaths.Remove(hidInterface.Path);
+            }
+
+            // hidapi leaves out interfaces that can't be opened, which is common right after plugging them in
+            foreach (var (path, scansLeft) in _arrivingPaths.ToArray())
+            {
+                if (scansLeft <= 1)
+                {
+                    DiagnosticLog.Write($"Gave up on waiting for {path}");
+                    _arrivingPaths.Remove(path);
+                    continue;
+                }
+
+                _arrivingPaths[path] = scansLeft - 1;
+                ScanIn(RESCAN_DELAY);
             }
 
             if (!success)

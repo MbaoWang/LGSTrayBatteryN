@@ -1,15 +1,10 @@
-Custom build of [libusb/hidapi](https://github.com/libusb/hidapi) 0.14.0 with hotplugging support, taken unchanged from [andyvorld/LGSTrayBattery](https://github.com/andyvorld/LGSTrayBattery).
+Official build of [libusb/hidapi](https://github.com/libusb/hidapi) 0.16.0, `x64/hidapi.dll` of [hidapi-win.zip](https://github.com/libusb/hidapi/releases/tag/hidapi-0.16.0).
 
 | | |
 |-|-|
-| Source | [`1b0b6acce5505aaa66b550f648c7662a03a53f7e`](https://github.com/libusb/hidapi/tree/1b0b6acce5505aaa66b550f648c7662a03a53f7e/windows), "hotplug: Add ability to register device connection/disconnection callback (#299)" |
-| Built | 2023-11-15, Visual Studio 2022, Release x64, not signed |
-| SHA-256 | `38bda32f593c054cacaf95bebce36f9bacc7fbd0740f7b6f72f6d368fbc84b4d` |
-| License | [GPL-3.0, BSD or the original HIDAPI license](https://github.com/libusb/hidapi/blob/1b0b6acce5505aaa66b550f648c7662a03a53f7e/LICENSE.txt), used under GPL-3.0 here |
+| Source | [`750c87abb03282a237297052b84522e6bb3c0616`](https://github.com/libusb/hidapi/tree/750c87abb03282a237297052b84522e6bb3c0616) |
+| SHA-256 of hidapi.dll | `29e62f1c97c15656e396765795535a688a1a2e130d60f2fb6217ab3f0fd6f11b` |
+| SHA-256 of hidapi-win.zip | `ba51f9953914bb5071e8ca7b264271564f186d12f6e6c530f08c61f62e7fab3e` |
+| License | [GPL-3.0, BSD or the original HIDAPI license](https://github.com/libusb/hidapi/blob/750c87abb03282a237297052b84522e6bb3c0616/LICENSE.txt), used under GPL-3.0 here |
 
-The source commit is not recorded in the file. It was determined by decompiling it: all 27 exports and the hotplug callback use the same system functions and strings as that commit, nothing was added. It is the only commit of hidapi with hotplug support for Windows at the time of the build. This is not a proof of a byte for byte identical build.
-
-Things to be aware of when using it
-- A handle must not be used by several threads at once, not even for reading and writing. Each call frees the last error of the handle without locking.
-- There is no arrival event if a device can't be opened at the moment it is plugged in.
-- Registering and deregistering hotplug callbacks is not thread safe.
+Up to v3.2.0-test.10 a custom build of an unreleased hotplug branch was used. hidapi has no release with hotplug support, so `HidApi/HidNotification.cs` gets the notifications from Windows (`CM_Register_Notification`) instead.

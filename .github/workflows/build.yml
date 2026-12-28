@@ -57,6 +57,19 @@ jobs:
           $daemonId = (Get-Process LGSTrayHID).Id
           if (!(Select-String -Path "$dir\LGSTrayHID.log" -Pattern "Started, hidapi .* hotplug: ok")) { throw "hidapi is not working" }
 
+          # Restart the HID devices of the virtual machine to get real notifications
+          $hid = Get-PnpDevice -PresentOnly | Where-Object InstanceId -like "HID\*"
+          $hid | Format-Table Status, Class, FriendlyName, InstanceId
+          foreach ($device in $hid) { pnputil /restart-device "$($device.InstanceId)" }
+          Start-Sleep 5
+          if ($hid) {
+            foreach ($text in "Interface left: ", "Interface arrived: ") {
+              if (!(Select-String -Path "$dir\LGSTrayHID.log" -SimpleMatch $text)) { throw "No notification '$text'" }
+            }
+          } else {
+            Write-Output "::warning::There are no HID devices, notifications were not tested"
+          }
+
           # Stand in for a device: an InitMessage and an UpdateMessage (55.5%, charging) sent at once, as the daemon would
           $pipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", "LGSTray-$((Get-Process LGSTray).Id)", "Out", "CurrentUserOnly")
           $pipe.Connect(5000)

@@ -11,6 +11,7 @@ Open the latest successful run of the [Build workflow](https://github.com/MbaoWa
 ## Changes in v3.2.0
 - Moved to .Net 10, support for .Net 8 has ended
 - Settings of the previous version are taken over, if it is replaced in the same folder
+- Replaced the custom build of hidapi with the official version 0.16.0, plugged in devices are detected with the notifications of Windows
 - Reading from and writing to a device no longer share a handle, which could crash the background process
 - Sleeping devices behind receivers that do not announce them are found once they wake up
 - Devices that are turned off are polled less often
