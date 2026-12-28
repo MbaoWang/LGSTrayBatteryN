@@ -17,7 +17,7 @@ jobs:
 
     - uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: 8.0.x
+        global-json-file: global.json
 
     - uses: actions/setup-python@v7
       with:
@@ -31,19 +31,32 @@ jobs:
       run: |
         $ErrorActionPreference = "Stop"
         $dir = Resolve-Path .\bin\Release\publish\win-x64\standalone
+        Get-ChildItem $dir | Format-Table Name, Length
+        (Get-Content "$dir\appsettings.toml") -replace "diagnosticLog = false", "diagnosticLog = true" | Set-Content "$dir\appsettings.toml"
         Start-Process "$dir\LGSTray.exe"
         Start-Sleep 15
-        $daemonId = (Get-Process LGSTrayHID).Id
-        Get-Process LGSTray, LGSTrayHID | Format-Table Name, Id, StartTime
-        (Invoke-WebRequest http://localhost:12321/devices -UseBasicParsing -TimeoutSec 10).Content
-        Start-Sleep 10
-        if ((Get-Process LGSTrayHID).Id -ne $daemonId) { throw "LGSTrayHID was restarted" }
-        if (Test-Path "$dir\crashlog_*.log") { Get-Content "$dir\crashlog_*.log"; throw "LGSTray crashed" }
 
-        # The daemon has to follow the UI
-        Stop-Process -Name LGSTray
-        Start-Sleep 8
-        if (Get-Process LGSTrayHID -ErrorAction SilentlyContinue) { throw "LGSTrayHID is still running" }
+        try {
+          $daemonId = (Get-Process LGSTrayHID).Id
+          if (!(Select-String -Path "$dir\LGSTrayHID.log" -Pattern "Started, hidapi .* hotplug: ok")) { throw "hidapi is not working" }
+          (Invoke-WebRequest http://localhost:12321/devices -UseBasicParsing -TimeoutSec 10).Content
+          Start-Sleep 10
+          if ((Get-Process LGSTrayHID).Id -ne $daemonId) { throw "LGSTrayHID was restarted" }
+          if (Test-Path "$dir\crashlog_*.log") { throw "LGSTray crashed" }
+
+          # Has to be restarted after a crash
+          Stop-Process -Id $daemonId
+          Start-Sleep 5
+          if ((Get-Process LGSTrayHID).Id -eq $daemonId) { throw "LGSTrayHID was not restarted" }
+
+          # The daemon has to follow the UI
+          Stop-Process -Name LGSTray
+          Start-Sleep 8
+          if (Get-Process LGSTrayHID -ErrorAction SilentlyContinue) { throw "LGSTrayHID is still running" }
+        } finally {
+          Get-Content "$dir\*.log" -ErrorAction SilentlyContinue
+          Get-WinEvent -FilterHashtable @{LogName="Application"; ProviderName=".NET Runtime"} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
+        }
 
     - uses: actions/upload-artifact@v7
       with:

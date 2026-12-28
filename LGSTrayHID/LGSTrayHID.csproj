@@ -28,6 +28,9 @@
   <ItemGroup>
     <ContentWithTargetPath Include="libhidapi/*.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <!-- Has to be a separate file next to the executable -->
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
       <TargetPath>%(Filename)%(Extension)</TargetPath>
     </ContentWithTargetPath>
     <None Include="libhidapi/*.dll" />

@@ -81,8 +81,9 @@ namespace LGSTrayHID
         {
             unsafe
             {
-                HidHotplugRegisterCallback(LOGITECH_VID, 0x00, HidApiHotPlugEvent.HID_API_HOTPLUG_EVENT_DEVICE_ARRIVED, HidApiHotPlugFlag.HID_API_HOTPLUG_ENUMERATE, _arrivedCallback, IntPtr.Zero, (int*)IntPtr.Zero);
-                HidHotplugRegisterCallback(LOGITECH_VID, 0x00, HidApiHotPlugEvent.HID_API_HOTPLUG_EVENT_DEVICE_LEFT, HidApiHotPlugFlag.NONE, _leftCallback, IntPtr.Zero, (int*)IntPtr.Zero);
+                int arrivedRet = HidHotplugRegisterCallback(LOGITECH_VID, 0x00, HidApiHotPlugEvent.HID_API_HOTPLUG_EVENT_DEVICE_ARRIVED, HidApiHotPlugFlag.HID_API_HOTPLUG_ENUMERATE, _arrivedCallback, IntPtr.Zero, (int*)IntPtr.Zero);
+                int leftRet = HidHotplugRegisterCallback(LOGITECH_VID, 0x00, HidApiHotPlugEvent.HID_API_HOTPLUG_EVENT_DEVICE_LEFT, HidApiHotPlugFlag.NONE, _leftCallback, IntPtr.Zero, (int*)IntPtr.Zero);
+                DiagnosticLog.Write($"Started, hidapi {HidVersion()}, hotplug: {(arrivedRet == 0 && leftRet == 0 ? "ok" : "failed")}");
             }
 
             _ = Task.Run(() => RunAsync(cancellationToken), CancellationToken.None);

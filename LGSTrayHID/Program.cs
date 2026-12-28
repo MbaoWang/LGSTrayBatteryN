@@ -25,6 +25,8 @@ namespace LGSTrayHID
             GlobalSettings.settings = builder.Configuration.GetSection("Native")
                 .Get<NativeDeviceManagerSettings>() ?? GlobalSettings.settings;
 
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => DiagnosticLog.Write($"Crashed: {e.ExceptionObject}");
+
             bool hasParent = int.TryParse(args.ElementAtOrDefault(0), out int parentPid);
             builder.Services.AddHostedService(_ => new HidppManagerService(parentPid));
 

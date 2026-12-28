@@ -162,7 +162,7 @@ disabledDevices = [
 
 
 ## How to Build project
-Requires the .Net 8 SDK and Python 3 on Windows. The zip files are created in `bin/Release/publish`.
+Requires the .Net 8 SDK (see `global.json`) and Python 3 on Windows. The zip files are created in `bin/Release/publish`.
 ```
 python publish.py
 ```
