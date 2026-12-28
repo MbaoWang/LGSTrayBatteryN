@@ -42,6 +42,7 @@ public class NativeDeviceManagerSettings : IDeviceManagerSettings
 {
     public int RetryTime { get; set; } = 10;
     public int PollPeriod { get; set; } = 600;
+    public bool DiagnosticLog { get; set; } = false;
 
     public IEnumerable<string> DisabledDevices { get; set; } = [];
 }

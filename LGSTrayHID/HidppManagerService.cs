@@ -1,40 +1,56 @@
-﻿using LGSTrayPrimitives.MessageStructs;
-using MessagePipe;
+using LGSTrayPrimitives.IPC;
+using LGSTrayPrimitives.MessageStructs;
 using Microsoft.Extensions.Hosting;
+using System.Threading.Channels;
 
 namespace LGSTrayHID
 {
-    public class HidppManagerService : IHostedService
+    /// <summary>
+    /// Forwards all device events to the UI
+    /// </summary>
+    public class HidppManagerService : BackgroundService
     {
-        private readonly IDistributedPublisher<IPCMessageType, IPCMessage> _publisher;
+        private readonly int _uiProcessId;
+        private readonly Channel<IPCMessage> _messages = Channel.CreateUnbounded<IPCMessage>();
 
-        public HidppManagerService(IDistributedPublisher<IPCMessageType, IPCMessage> publisher)
+        public HidppManagerService(int uiProcessId)
         {
-            _publisher = publisher;
+            _uiProcessId = uiProcessId;
 
-            HidppManagerContext.Instance.HidppDeviceEvent += async (type, message) =>
+            HidppManagerContext.Instance.HidppDeviceEvent += (_, message) => _messages.Writer.TryWrite(message);
+        }
+
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            HidppManagerContext.Instance.Start(stoppingToken);
+
+            Stream? pipe = null;
+            try
             {
-#if DEBUG
-                if (message is InitMessage initMessage)
+                await foreach (var message in _messages.Reader.ReadAllAsync(stoppingToken))
                 {
-                    Console.WriteLine(initMessage.deviceName);
+                    while (true)
+                    {
+                        try
+                        {
+                            pipe ??= await DevicePipe.ConnectAsync(_uiProcessId, stoppingToken);
+                            await DevicePipe.WriteAsync(pipe, message, stoppingToken);
+                            break;
+                        }
+                        catch (IOException e)
+                        {
+                            DiagnosticLog.Write($"Lost connection to UI: {e.Message}");
+                            pipe?.Dispose();
+                            pipe = null;
+                            await Task.Delay(1000, stoppingToken);
+                        }
+                    }
                 }
-#endif
-
-                await _publisher.PublishAsync(type, message);
-            };
-        }
-
-        public Task StartAsync(CancellationToken cancellationToken)
-        {
-            HidppManagerContext.Instance.Start(cancellationToken);
-
-            return Task.CompletedTask;
-        }
-
-        public Task StopAsync(CancellationToken cancellationToken)
-        {
-            return Task.CompletedTask;
+            }
+            finally
+            {
+                pipe?.Dispose();
+            }
         }
     }
 }

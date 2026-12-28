@@ -1,0 +1,52 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 8.0.x
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Publish
+      run: python .\publish.py
+
+    # There are no Logitech devices on the runner, but this covers startup, hidapi.dll and the web server
+    - name: Smoke test
+      run: |
+        $ErrorActionPreference = "Stop"
+        $dir = Resolve-Path .\bin\Release\publish\win-x64\standalone
+        Start-Process "$dir\LGSTray.exe"
+        Start-Sleep 15
+        $daemonId = (Get-Process LGSTrayHID).Id
+        Get-Process LGSTray, LGSTrayHID | Format-Table Name, Id, StartTime
+        (Invoke-WebRequest http://localhost:12321/devices -UseBasicParsing -TimeoutSec 10).Content
+        Start-Sleep 10
+        if ((Get-Process LGSTrayHID).Id -ne $daemonId) { throw "LGSTrayHID was restarted" }
+        if (Test-Path "$dir\crashlog_*.log") { Get-Content "$dir\crashlog_*.log"; throw "LGSTray crashed" }
+
+        # The daemon has to follow the UI
+        Stop-Process -Name LGSTray
+        Start-Sleep 8
+        if (Get-Process LGSTrayHID -ErrorAction SilentlyContinue) { throw "LGSTrayHID is still running" }
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: LGSTray
+        path: bin/Release/publish/*.zip
+        if-no-files-found: error

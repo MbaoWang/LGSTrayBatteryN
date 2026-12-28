@@ -1,7 +1,6 @@
 ﻿using Microsoft.Extensions.Hosting;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using LGSTrayPrimitives.IPC;
 using Microsoft.Extensions.Configuration;
 using LGSTrayPrimitives;
 using Tommy.Extensions.Configuration;
@@ -11,6 +10,9 @@ namespace LGSTrayHID
     internal static class GlobalSettings
     {
         public static NativeDeviceManagerSettings settings = new();
+
+        public static int RetryTime => Math.Max(settings.RetryTime, 1);
+        public static int PollPeriod => Math.Max(settings.PollPeriod, 1);
     }
 
     internal class Program
@@ -23,15 +25,14 @@ namespace LGSTrayHID
             GlobalSettings.settings = builder.Configuration.GetSection("Native")
                 .Get<NativeDeviceManagerSettings>() ?? GlobalSettings.settings;
 
-            builder.Services.AddLGSMessagePipe();
-            builder.Services.AddHostedService<HidppManagerService>();
+            bool hasParent = int.TryParse(args.ElementAtOrDefault(0), out int parentPid);
+            builder.Services.AddHostedService(_ => new HidppManagerService(parentPid));
 
             var host = builder.Build();
 
             _ = Task.Run(async () =>
             {
-                bool ret = int.TryParse(args.ElementAtOrDefault(0), out int parentPid);
-                if (!ret) {
+                if (!hasParent) {
 #if DEBUG
                     return; 
 #else
@@ -40,7 +41,14 @@ namespace LGSTrayHID
 #endif
                 }
 
-                await Process.GetProcessById(parentPid).WaitForExitAsync();
+                try
+                {
+                    await Process.GetProcessById(parentPid).WaitForExitAsync();
+                }
+                catch (ArgumentException)
+                {
+                    // Parent is already gone
+                }
 
                 CancellationTokenSource cts = new(5000);
                 await host.StopAsync(cts.Token);

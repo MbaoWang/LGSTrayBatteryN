@@ -29,13 +29,8 @@ namespace LGSTrayHID.HidApi
         [LibraryImport("hidapi", EntryPoint = "hid_free_enumeration")]
         internal static unsafe partial void HidFreeEnumeration(HidDeviceInfo* devs);
 
-        [LibraryImport("hidapi", EntryPoint = "hid_open_path")]
-        private static unsafe partial nint _HidOpenPath(byte* path);
-
-        internal static unsafe nint HidOpenPath(ref HidDeviceInfo dev)
-        {
-            return _HidOpenPath(dev.Path);
-        }
+        [LibraryImport("hidapi", EntryPoint = "hid_open_path", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial nint HidOpenPath(string path);
 
         [LibraryImport("hidapi", EntryPoint = "hid_close")]
         internal static unsafe partial void HidClose(nint dev);

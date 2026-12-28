@@ -1,347 +1,401 @@
-﻿using LGSTrayHID.HidApi;
-using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.Data;
-using System.Linq;
-using System.Reflection.Metadata.Ecma335;
-using System.Text;
+using LGSTrayHID.HidApi;
+using System.Collections.Concurrent;
 using System.Threading.Channels;
-using System.Threading.Tasks;
-
-using static LGSTrayHID.HidApi.HidApi;
 
 namespace LGSTrayHID
 {
-    public class HidppDevices : IDisposable
+    /// <summary>
+    /// A single HID++ capable USB/bluetooth device. Either a receiver with up to 6 wireless devices behind it, or a
+    /// device that is connected directly (charging cable, bluetooth or headset dongles).
+    /// </summary>
+    public sealed class HidppDevices : IDisposable
     {
-        public const byte SW_ID = 0x0A;
-        private byte PING_PAYLOAD = 0x55;
+        /// <summary>
+        /// Addresses the receiver itself, or the device if there is no receiver in between.
+        /// </summary>
+        private const byte DIRECT_DEVICE_IDX = 0xFF;
+        private const byte MAX_RECEIVER_DEVICES = 6;
 
-        private bool _isReading = true;
+        private const byte SHORT_REPORT_ID = 0x10;
+        private const byte LONG_REPORT_ID = 0x11;
+        private const int SHORT_REPORT_LENGTH = 7;
+        private const int LONG_REPORT_LENGTH = 20;
+
         private const int READ_TIMEOUT = 100;
+        private const int RESPONSE_TIMEOUT = 500;
+        private const int ENDPOINT_SETTLE_TIME = 500;
+        private const int ANNOUNCE_TIME = 500;
+        private const int MAX_PROBE_DELAY = 30;
 
-        private readonly Dictionary<ushort, HidppDevice> _deviceCollection = [];
-        public IReadOnlyDictionary<ushort, HidppDevice> DeviceCollection => _deviceCollection;
+        private readonly Action<HidppDevices> _onLost;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly CancellationToken _cancellationToken;
 
-        private readonly SemaphoreSlim _semaphore = new(1, 1);
-        private readonly Channel<byte[]> _channel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(5)
+        private readonly ConcurrentDictionary<byte, HidppDevice> _deviceCollection = [];
+        private readonly ConcurrentDictionary<string, HidppDevice> _identifiers = [];
+
+        private volatile HidEndpoint? _short;
+        private volatile HidEndpoint? _long;
+        private bool _started = false;
+        private readonly TaskCompletionSource _bothEndpointsReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly SemaphoreSlim _requestSemaphore = new(1, 1);
+        private readonly Channel<byte[]> _responses = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(32)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
-            SingleReader = true,
-            SingleWriter = true,
         });
 
-        private HidDevicePtr _devShort = IntPtr.Zero;
-        public HidDevicePtr DevShort
-        {
-            get => _devShort;
-        }
-
-        private HidDevicePtr _devLong = IntPtr.Zero;
-        public HidDevicePtr DevLong
-        {
-            get => _devLong;
-        }
+        private byte _softwareId = 0x0A;
+        private byte _pingPayload = 0x55;
 
         private int _disposeCount = 0;
-        public bool Disposed => _disposeCount > 0;
+        private int _lostCount = 0;
 
-        public HidppDevices() { }
+        public string Key { get; }
+
+        public HidppDevices(string key, Action<HidppDevices> onLost)
+        {
+            Key = key;
+            _onLost = onLost;
+            _cancellationToken = _cts.Token;
+        }
 
         public void Dispose()
         {
-            Dispose(disposing: true);
-            GC.SuppressFinalize(this);
-        }
+            if (Interlocked.Increment(ref _disposeCount) != 1) { return; }
 
-        protected virtual void Dispose(bool disposing)
-        {
-            if (Interlocked.Increment(ref _disposeCount) == 1)
+            // Endpoints are closed by their read threads
+            _cts.Cancel();
+
+            foreach (var device in _deviceCollection.Values)
             {
-                _isReading = false;
-
-                _devShort = IntPtr.Zero;
-                _devLong = IntPtr.Zero;
+                device.OnDisconnected();
             }
         }
 
-        ~HidppDevices()
+        internal bool TryAddEndpoint(HidEndpoint endpoint, HidppMessageType messageType)
         {
-            Dispose(disposing: false);
-        }
-
-        public async Task SetDevShort(nint devShort)
-        { 
-            if (_devShort != IntPtr.Zero)
+            switch (messageType)
             {
-                throw new ReadOnlyException();
-            }
-            _devShort = devShort;
-            await SetUp();
-        }
-
-        public async Task SetDevLong(nint devLong)
-        {
-            if (_devLong != IntPtr.Zero)
-            {
-                throw new ReadOnlyException();
-            }
-            _devLong = devLong;
-            await SetUp();
-        }
-
-        private async Task ReadThread(HidDevicePtr dev, int bufferSize)
-        {
-            byte[] buffer = new byte[bufferSize];
-            while(_isReading)
-            {
-                var ret = dev.Read(buffer, bufferSize, READ_TIMEOUT);
-                if (!_isReading) { break; }
-
-                if (ret < 0)
-                {
+                case HidppMessageType.SHORT when _short == null:
+                    _short = endpoint;
                     break;
-                }
-                else if (ret == 0)
-                {
-                    continue;
-                }
-
-                await ProcessMessgage(buffer);
+                case HidppMessageType.LONG when _long == null:
+                    _long = endpoint;
+                    break;
+                default:
+                    return false;
             }
 
-            HidClose(dev);
+            new Thread(() => ReadThread(endpoint))
+            {
+                IsBackground = true,
+                Name = $"{messageType} {Key}",
+            }.Start();
+
+            if (_short != null && _long != null)
+            {
+                _bothEndpointsReady.TrySetResult();
+            }
+
+            if (!_started)
+            {
+                _started = true;
+                _ = Task.Run(DiscoverDevicesAsync);
+            }
+
+            return true;
         }
 
-        private async Task ProcessMessgage(byte[] buffer)
+        public void RequestBatteryUpdates()
         {
-            if ((buffer[2] == 0x41) && ((buffer[4] & 0x40) == 0))
+            foreach (var device in _deviceCollection.Values)
             {
-                byte deviceIdx = buffer[1];
-                if (true || !_deviceCollection.ContainsKey(deviceIdx))
-                {
-                    _deviceCollection[deviceIdx] = new(this, deviceIdx);
-                    new Thread(async () =>
-                    {
-                        try
-                        {
-                            await Task.Delay(1000);
-                            await _deviceCollection[deviceIdx].InitAsync();
-                        }
-                        catch (Exception) { }
-                    }).Start();
-                }
-            }
-            else
-            {
-                await _channel.Writer.WriteAsync(buffer);
+                device.Wake();
             }
         }
 
-        public async Task<byte[]> WriteRead10(HidDevicePtr hidDevicePtr, byte[] buffer, int timeout = 100)
+        /// <returns>False if the same physical device is already handled via another index</returns>
+        internal bool TryClaimIdentifier(string identifier, HidppDevice device)
         {
-            ObjectDisposedException.ThrowIf(_disposeCount > 0, this);
+            return _identifiers.GetOrAdd(identifier, device) == device;
+        }
 
-            bool locked = await _semaphore.WaitAsync(100);
-            if (!locked)
-            {
-                return [];
-            }
+        #region Incoming messages
+        private void ReadThread(HidEndpoint endpoint)
+        {
+            byte[] buffer = new byte[64];
 
             try
             {
-                await hidDevicePtr.WriteAsync((byte[])buffer);
-
-                CancellationTokenSource cts = new();
-                cts.CancelAfter(timeout);
-
-                byte[] ret;
-                while (!cts.IsCancellationRequested)
+                while (!_cancellationToken.IsCancellationRequested)
                 {
-                    try
+                    int count = endpoint.Read(buffer, READ_TIMEOUT);
+                    if (count < 0) { break; }
+
+                    if (count >= SHORT_REPORT_LENGTH)
                     {
-                        ret = await _channel.Reader.ReadAsync(cts.Token);
-
-                        if ((ret[2] == 0x8F) || (ret[2] == buffer[2]))
-                        {
-                            return ret;
-                        }
+                        ProcessMessage(buffer[..count]);
                     }
-                    catch (OperationCanceledException) { break; }
                 }
-
-                return [];
+            }
+            catch (Exception e)
+            {
+                DiagnosticLog.Write($"{Key} read error: {e}");
             }
             finally
             {
-                _semaphore.Release();
+                endpoint.Close();
+            }
+
+            if (!_cancellationToken.IsCancellationRequested && Interlocked.Increment(ref _lostCount) == 1)
+            {
+                _onLost(this);
             }
         }
 
-        public async Task<Hidpp20> WriteRead20(HidDevicePtr hidDevicePtr, Hidpp20 buffer, int timeout = 100, bool ignoreHID10 = true)
+        private void ProcessMessage(byte[] message)
         {
-            ObjectDisposedException.ThrowIf(_disposeCount > 0, this);
+            if (message[0] is not (SHORT_REPORT_ID or LONG_REPORT_ID)) { return; }
 
-            bool locked = await _semaphore.WaitAsync(100);
-            if (!locked)
+            byte deviceIdx = message[1];
+
+            if (message[0] == SHORT_REPORT_ID && message[2] == 0x41)
             {
-                return (Hidpp20)Array.Empty<byte>();
-            }
-
-            try
-            {
-                await hidDevicePtr.WriteAsync((byte[]) buffer);
-
-                CancellationTokenSource cts = new();
-                cts.CancelAfter(timeout);
-
-                Hidpp20 ret;
-                while (!cts.IsCancellationRequested)
-                {
-                    try
-                    {
-                        ret = await _channel.Reader.ReadAsync(cts.Token);
-
-                        if (!ignoreHID10 && (ret.GetFeatureIndex() == 0x8F))
-                        {
-                            // HID++ 1.0 response or timeout
-                            break;
-                        }
-
-                        if ((ret.GetFeatureIndex() == buffer.GetFeatureIndex()) && (ret.GetSoftwareId() == SW_ID))
-                        {
-                            return ret;
-                        }
-                    }
-                    catch (OperationCanceledException) { break; }
-                }
-
-                return (Hidpp20) Array.Empty<byte>();
-            }
-            finally
-            {
-                _semaphore.Release();
-            }
-        }
-
-        public async Task<bool> Ping20(byte deviceId, int timeout = 100, bool ignoreHIDPP10 = true)
-        {
-            ObjectDisposedException.ThrowIf(_disposeCount > 0, this);
-
-            byte pingPayload = ++PING_PAYLOAD;
-            Hidpp20 buffer = new byte[7] { 0x10, deviceId, 0x00, 0x10 | SW_ID, 0x00, 0x00, pingPayload };
-            Hidpp20 ret = await WriteRead20(_devShort, buffer, timeout, ignoreHIDPP10);
-            if (ret.Length == 0)
-            {
-                return false;
-            }
-
-            return (ret.GetFeatureIndex() == 0x00) && (ret.GetSoftwareId() == SW_ID) && (ret.GetParam(2) == pingPayload);
-
-            //bool locked = await _semaphore.WaitAsync(100);
-            //if (!locked)
-            //{
-            //    return false;
-            //}
-
-            //try
-            //{
-            //    byte pingPayload = ++PING_PAYLOAD;
-            //    Hidpp20 buffer = new byte[7] { 0x10, deviceId, 0x00, 0x10 | SW_ID, 0x00, 0x00, pingPayload };
-            //    await _devShort.WriteAsync((byte[])buffer);
-
-            //    CancellationTokenSource cts = new();
-            //    cts.CancelAfter(timeout);
-
-            //    Hidpp20 ret;
-            //    while (!cts.IsCancellationRequested)
-            //    {
-            //        try
-            //        {
-            //            ret = await _channel.Reader.ReadAsync(cts.Token);
-
-            //            if (!ignoreHIDPP10 && (ret.GetFeatureIndex() == 0x8F))
-            //            {
-            //                // HID++ 1.0 response or timeout
-            //                break;
-            //            }
-
-            //            if ((ret.GetFeatureIndex() == 0x00) && (ret.GetSoftwareId() == SW_ID) && (ret.GetParam(2) == pingPayload))
-            //            {
-            //                return true;
-            //            }
-            //        }
-            //        catch (OperationCanceledException) { break; }
-            //    }
-
-            //    return false;
-            //}
-            //finally
-            //{
-            //    _semaphore.Release();
-            //}
-        }
-
-        private async Task SetUp()
-        {
-            if ((_devShort == IntPtr.Zero) || (_devLong == IntPtr.Zero))
-            {
+                // Receiver announces a (dis)connected device
+                bool isConnected = (message[4] & 0x40) == 0;
+                int wirelessPid = (message[6] << 8) | message[5];
+                OnDeviceAnnounced(deviceIdx, isConnected, wirelessPid);
                 return;
             }
-            
-#if DEBUG
-            Console.WriteLine("Device ready");
-#endif
 
-            Thread t1 = new(async () => { await ReadThread(_devShort, 7); })
+            Hidpp20 hidpp20 = new(message);
+            if (hidpp20.GetSoftwareId() == 0 && hidpp20.GetFeatureIndex() is not (0x8F or 0xFF))
             {
-                Priority = ThreadPriority.BelowNormal
-            };
-            t1.Start();
-
-            Thread t2 = new(async () => { await ReadThread(_devLong, 20); })
-            {
-                Priority = ThreadPriority.BelowNormal
-            };
-            t2.Start();
-
-            byte[] ret;
-
-            // Read number of devices on reciever
-            ret = await WriteRead10(_devShort, [0x10, 0xFF, 0x81, 0x02, 0x00, 0x00, 0x00], 1000);
-            byte numDeviceFound = 0;
-            if ((ret[2] == 0x81) && (ret[3] == 0x02))
-            {
-                numDeviceFound = ret[5];
-            }
-
-            if (numDeviceFound > 0)
-            {
-                // Force arrival announce
-                ret = await WriteRead10(_devShort, [0x10, 0xFF, 0x80, 0x02, 0x02, 0x00, 0x00], 1000);
-            }
-
-            await Task.Delay(500);
-
-            if (_deviceCollection.Count == 0)
-            {
-                // Fail to enumerate devices
-                for (byte i = 1; i <= 6; i++)
+                // Not a reply to anyone, device is reporting a change on its own. E.g. started/stopped charging
+                if (_deviceCollection.TryGetValue(deviceIdx, out var device) || _deviceCollection.TryGetValue((byte)(deviceIdx ^ 0xFF), out device))
                 {
-                    var ping = await Ping20(i, 100, false);
-                    if (ping)
-                    {
-                        var deviceIdx = i;
-                        _deviceCollection[deviceIdx] = new(this, deviceIdx);
-                    }
+                    device.OnEvent(hidpp20);
                 }
+            }
 
-                foreach ((_, var device) in _deviceCollection)
+            _responses.Writer.TryWrite(message);
+        }
+
+        private void OnDeviceAnnounced(byte deviceIdx, bool isConnected, int wirelessPid)
+        {
+            DiagnosticLog.Write($"{Key} announced device {deviceIdx}, connected: {isConnected}, wpid: {wirelessPid:X04}");
+
+            if (_deviceCollection.TryGetValue(deviceIdx, out var device) && device.WirelessPid is int knownPid && knownPid != wirelessPid)
+            {
+                // A different device was paired to this slot
+                RemoveDevice(device);
+            }
+
+            // Disconnected devices are added too, they are picked up as soon as they start to respond
+            device = AddDevice(deviceIdx);
+            device.WirelessPid = wirelessPid;
+
+            if (isConnected)
+            {
+                device.Wake();
+            }
+        }
+        #endregion
+
+        #region Discovery
+        private HidppDevice AddDevice(byte deviceIdx)
+        {
+            HidppDevice newDevice = new(this, deviceIdx);
+            var device = _deviceCollection.GetOrAdd(deviceIdx, newDevice);
+            if (device == newDevice)
+            {
+                device.Start(_cancellationToken);
+            }
+
+            return device;
+        }
+
+        private void RemoveDevice(HidppDevice device)
+        {
+            device.Stop();
+            _deviceCollection.TryRemove(new(device.DeviceIdx, device));
+
+            foreach (var identifier in _identifiers.Where(x => x.Value == device).ToArray())
+            {
+                _identifiers.TryRemove(identifier);
+            }
+        }
+
+        private async Task DiscoverDevicesAsync()
+        {
+            try
+            {
+                // Short and long endpoints are reported separately, but some devices only have one of them
+                await Task.WhenAny(_bothEndpointsReady.Task, Task.Delay(ENDPOINT_SETTLE_TIME, _cancellationToken));
+
+                for (int attempt = 1; !_cancellationToken.IsCancellationRequested; attempt++)
                 {
-                    await device.InitAsync();
+                    await ProbeAsync();
+                    if (!_deviceCollection.IsEmpty) { return; }
+
+                    // A device that has just been plugged in might need a moment until it responds
+                    int delay = (attempt <= 5) ? 1 : Math.Min(GlobalSettings.RetryTime * (attempt - 5), MAX_PROBE_DELAY);
+                    DiagnosticLog.Write($"{Key} has no responding devices, retry in {delay}s");
+                    await Task.Delay(delay * 1000, _cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception e)
+            {
+                DiagnosticLog.Write($"{Key} discovery error: {e}");
+            }
+        }
+
+        private async Task ProbeAsync()
+        {
+            // Receivers only speak HID++ 1.0 and will fail this, so a response means that there is no receiver.
+            if (await PingAsync(DIRECT_DEVICE_IDX))
+            {
+                DiagnosticLog.Write($"{Key} is a directly connected device");
+                AddDevice(DIRECT_DEVICE_IDX);
+                return;
+            }
+
+            // Make sure that the receiver notifies us of (dis)connecting devices, without touching the other flags.
+            var flags = await RequestReceiverAsync(0x81, 0x00);
+            if (flags != null && (flags[5] & 0x01) == 0)
+            {
+                await RequestReceiverAsync(0x80, 0x00, flags[4], (byte)(flags[5] | 0x01), flags[6]);
+            }
+
+            // Force the receiver to announce its devices
+            if (await RequestReceiverAsync(0x80, 0x02, 0x02) != null)
+            {
+                await Task.Delay(ANNOUNCE_TIME, _cancellationToken);
+            }
+
+            if (!_deviceCollection.IsEmpty) { return; }
+
+            // Nothing was announced, try all indices.
+            for (byte i = 1; i <= MAX_RECEIVER_DEVICES; i++)
+            {
+                if (await PingAsync(i))
+                {
+                    AddDevice(i);
                 }
             }
         }
+        #endregion
+
+        #region Requests
+        private bool Write(byte[] request)
+        {
+            if (_short?.Write(request) ?? false) { return true; }
+
+            // Any short message can also be sent as a long one
+            byte[] longRequest = new byte[LONG_REPORT_LENGTH];
+            request.CopyTo(longRequest, 0);
+            longRequest[0] = LONG_REPORT_ID;
+
+            return _long?.Write(longRequest) ?? false;
+        }
+
+        /// <param name="isResponse">null: unrelated message, false: request failed, true: message is the response</param>
+        /// <returns>null if the request failed or timed out</returns>
+        private async Task<byte[]?> TransactAsync(byte[] request, Func<byte[], bool?> isResponse)
+        {
+            // Late responses to a previous request
+            while (_responses.Reader.TryRead(out _)) { }
+
+            if (!Write(request)) { return null; }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
+            timeoutCts.CancelAfter(RESPONSE_TIMEOUT);
+
+            try
+            {
+                while (true)
+                {
+                    var message = await _responses.Reader.ReadAsync(timeoutCts.Token);
+                    switch (isResponse(message))
+                    {
+                        case true: return message;
+                        case false: return null;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (!_cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// HID++ 1.0 register access, only understood by receivers
+        /// </summary>
+        private async Task<byte[]?> RequestReceiverAsync(byte subId, byte address, byte param0 = 0, byte param1 = 0, byte param2 = 0)
+        {
+            await _requestSemaphore.WaitAsync(_cancellationToken);
+            try
+            {
+                return await TransactAsync(
+                    [SHORT_REPORT_ID, DIRECT_DEVICE_IDX, subId, address, param0, param1, param2],
+                    message =>
+                    {
+                        if (message[1] != DIRECT_DEVICE_IDX) { return null; }
+                        if (message[2] == subId && message[3] == address) { return true; }
+                        // Error response, either from HID++ 1.0 or 2.0
+                        if (message[2] is 0x8F or 0xFF && message[3] == subId && message[4] == address) { return false; }
+                        return null;
+                    }
+                );
+            }
+            finally
+            {
+                _requestSemaphore.Release();
+            }
+        }
+
+        /// <summary>
+        /// Call a HID++ 2.0 function
+        /// </summary>
+        /// <returns>null if the device is not available or if it does not support the function</returns>
+        public async Task<Hidpp20?> RequestAsync(byte deviceIdx, byte featureIdx, byte function, byte param0 = 0, byte param1 = 0, byte param2 = 0)
+        {
+            await _requestSemaphore.WaitAsync(_cancellationToken);
+            try
+            {
+                // Use changing ids to not confuse responses with those of previous requests or of other software
+                _softwareId = (byte)((_softwareId >= 0x0F) ? 0x0A : (_softwareId + 1));
+                byte functionId = (byte)((function << 4) | _softwareId);
+
+                byte[]? response = await TransactAsync(
+                    [SHORT_REPORT_ID, deviceIdx, featureIdx, functionId, param0, param1, param2],
+                    message =>
+                    {
+                        // Some directly connected devices respond as 0x00 to 0xFF
+                        if (message[1] != deviceIdx && message[1] != (deviceIdx ^ 0xFF)) { return null; }
+                        if (message[2] == featureIdx && message[3] == functionId) { return true; }
+                        if (message[2] is 0x8F or 0xFF && message[3] == featureIdx && message[4] == functionId) { return false; }
+                        return null;
+                    }
+                );
+
+                return (response == null) ? null : new(response);
+            }
+            finally
+            {
+                _requestSemaphore.Release();
+            }
+        }
+
+        public async Task<bool> PingAsync(byte deviceIdx)
+        {
+            byte payload = unchecked(++_pingPayload);
+
+            return (await RequestAsync(deviceIdx, 0x00, 0x01, 0x00, 0x00, payload))?.GetParam(2) == payload;
+        }
+        #endregion
     }
 }

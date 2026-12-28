@@ -2,12 +2,28 @@
 
 A rewrite/combination of my two programs [LGSTrayBattery](https://github.com/andyvorld/LGSTrayBattery) and [LGSTrayBattery_GHUB](https://github.com/andyvorld/LGSTrayBattery_GHUB), which should allow for interaction via both the native HID and Logitech GaminG Hub websockets.
 
+*This is a fork of [andyvorld/LGSTrayBattery](https://github.com/andyvorld/LGSTrayBattery) v3.0.3, focused on fixing the device detection.*
+
 ## How to install
 
-[![GitHub Release](https://img.shields.io/github/v/release/andyvorld/LGSTrayBattery?sort=semver)](https://github.com/andyvorld/LGSTrayBattery/releases/latest)
+Open the latest successful run of the [Build workflow](https://github.com/MbaoWang/LGSTrayBatteryN/actions/workflows/build.yml) and download the `LGSTray` artifact, which contains the release zip files. Builds with the `-standalone` suffix are pre-bundled with .Net 8 and does not require any further dependencies, the non-standalone version requires .Net 8 to be pre-installed (https://dotnet.microsoft.com/en-us/download/dotnet/8.0).
 
+## Changes in v3.1.0
+### Devices not detected while charging
+- Devices connected by cable (or bluetooth/dongles without a receiver) are addressed directly, previously only receiver slots were checked
+- Plugging in a device no longer crashes the background process
+- Devices with only a long HID++ endpoint are supported
+- Failed detections are retried, and interfaces missed by hotplug are picked up by a periodic scan
+- Unplugging the cable switches back to the wireless connection without waiting for the next poll
+- Charging state is updated as soon as the device reports a change
 
-Please, visit [the latest release page](https://github.com/andyvorld/LGSTrayBattery/releases/latest) and download the release zip files from assets. Builds with the `-standalone` suffix are pre-bundled with .Net 8 and does not require any further dependencies, the non-standalone version requires .Net 8 to be pre-installed (https://dotnet.microsoft.com/en-us/download/dotnet/8.0).
+### Other fixes
+- Battery updates no longer get lost if multiple messages are sent to the UI at once
+- The background process is always restarted after a crash, instead of giving up after a few times
+- G Hub: reconnects after G Hub was started later/restarted, reacts to device changes, handles updates with missing fields
+- Same device no longer shows up twice if it is detected via receiver and cable at the same time
+- Devices without a unique id are remembered between restarts
+- Device names are escaped in the XML response of the web server
 
 ## Changes from V2
 *When migrating from earlier versions, device ids may have changed.*
@@ -125,13 +141,13 @@ disabledDevices = [
     "G502"
 ]
 ```
+- `diagnosticLog` - Set to `true` to write details about the device detection to `LGSTrayHID.log`, useful if a device does not show up.
 
 ## Known Issues
 ### Common
 - Native HID and GHUB do not provide similar percentages, this is due to how native and GHUB calculates percentages from the device's voltages. Native uses an average curve of a 3.7V lipo battery, while GHUB will use a lookup table specific to the device.
 
 ### Native HID (hidapi)
-- Certain wired devices like the G403 when in wired mode does not report the number of HID devices connected and will respond to all request. Causing battery polls to occur 6x per request.
 - Device and protocol discovery changed from the previous method, some devices like the G533 headsets might not be detected, try the GHUB based manager.
 
 ### GHUB
@@ -146,7 +162,10 @@ disabledDevices = [
 
 
 ## How to Build project
-TBA
+Requires the .Net 8 SDK and Python 3 on Windows. The zip files are created in `bin/Release/publish`.
+```
+python publish.py
+```
 
 ## Acknowledgements
 This project began as a task with me messing around with my mouse for battery tracking.

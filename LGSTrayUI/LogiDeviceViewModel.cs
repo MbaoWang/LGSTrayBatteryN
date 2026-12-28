@@ -65,9 +65,14 @@ namespace LGSTrayUI
 
         public void UpdateState(UpdateMessage updateMessage)
         {
-            BatteryPercentage = updateMessage.batteryPercentage;
+            // Some devices do not know their level while charging, keep the last known one
+            if (updateMessage.batteryPercentage >= 0)
+            {
+                BatteryPercentage = updateMessage.batteryPercentage;
+            }
+
             PowerSupplyStatus = updateMessage.powerSupplyStatus;
-            BatteryVoltage = updateMessage.batteryMVolt / 1000.0;
+            BatteryVoltage = Math.Max(updateMessage.batteryMVolt, 0) / 1000.0;
             BatteryMileage = updateMessage.Mileage;
             LastUpdate = updateMessage.updateTime;
         }

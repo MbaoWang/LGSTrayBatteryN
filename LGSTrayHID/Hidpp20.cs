@@ -9,10 +9,6 @@
             this._data = data;
         }
 
-        public static explicit operator byte[](Hidpp20 msg) => msg._data;
-
-        public static implicit operator Hidpp20(byte[] data) => new(data);
-
         public byte this[int index] => _data[index];
 
         public int Length => _data.Length;

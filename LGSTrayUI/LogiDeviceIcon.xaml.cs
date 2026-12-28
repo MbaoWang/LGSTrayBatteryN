@@ -38,7 +38,9 @@ namespace LGSTrayUI
             {
                 if (disposing)
                 {
-                    // TODO: dispose managed state (managed objects)
+                    _device.PropertyChanged -= LogiDevicePropertyChanged;
+                    _userSettings.PropertyChanged -= NotifyIconViewModelPropertyChanged;
+                    CheckTheme.StaticPropertyChanged -= ThemePropertyChanged;
                     SubRef();
                 }
 
@@ -82,6 +84,8 @@ namespace LGSTrayUI
         public static event Action<int>? RefCountChanged;
 
         private Action<TaskbarIcon, LogiDevice> _drawBatteryIcon;
+        private readonly LogiDevice _device;
+        private readonly UserSettingsWrapper _userSettings;
 
         public LogiDeviceIcon(LogiDevice device, AppSettings appSettings, UserSettingsWrapper userSettings)
         {
@@ -93,13 +97,17 @@ namespace LGSTrayUI
             AddRef();
 
             DataContext = device;
+            _device = device;
+            _userSettings = userSettings;
 
             device.PropertyChanged += LogiDevicePropertyChanged;
             userSettings.PropertyChanged += NotifyIconViewModelPropertyChanged;
-            CheckTheme.StaticPropertyChanged += (_, _) => DrawBatteryIcon();
+            CheckTheme.StaticPropertyChanged += ThemePropertyChanged;
             _drawBatteryIcon = userSettings.NumericDisplay ? BatteryIconDrawing.DrawNumeric : BatteryIconDrawing.DrawIcon;
             DrawBatteryIcon();
         }
+
+        private void ThemePropertyChanged(object? s, PropertyChangedEventArgs e) => DrawBatteryIcon();
 
         private void NotifyIconViewModelPropertyChanged(object? s, PropertyChangedEventArgs e)
         {
@@ -129,7 +137,12 @@ namespace LGSTrayUI
 
         private void DrawBatteryIcon()
         {
-            _ = Dispatcher.BeginInvoke(() => _drawBatteryIcon(taskbarIcon, (LogiDevice)DataContext));
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (disposedValue) { return; }
+
+                _drawBatteryIcon(taskbarIcon, _device);
+            });
         }
     }
 }

@@ -17,7 +17,8 @@ namespace LGSTrayUI
         private readonly ISubscriber<IPCMessage> _subscriber;
 
         public ObservableCollection<LogiDeviceViewModel> Devices { get; } = [];
-        public IEnumerable<LogiDevice> GetDevices() => Devices;
+        // Called by the webserver, the collection itself may only be used from the UI thread
+        public IEnumerable<LogiDevice> GetDevices() => Application.Current.Dispatcher.Invoke(() => Devices.ToArray());
 
         public LogiDeviceCollection(
             UserSettingsWrapper userSettings,
@@ -66,24 +67,26 @@ namespace LGSTrayUI
 
         public bool TryGetDevice(string deviceId, [NotNullWhen(true)] out LogiDevice? device)
         {
-            device = Devices.SingleOrDefault(x => x.DeviceId == deviceId);
+            device = Devices.FirstOrDefault(x => x.DeviceId == deviceId);
 
             return device != null;
         }
 
         public void OnInitMessage(InitMessage initMessage)
         {
-            LogiDeviceViewModel? dev = Devices.SingleOrDefault(x => x.DeviceId == initMessage.deviceId);
-            if (dev != null)
+            // The same device can show up twice in a short time (via receiver and via cable), so the check for an
+            // existing device has to be on the UI thread as well.
+            Application.Current.Dispatcher.BeginInvoke(() =>
             {
-                Application.Current.Dispatcher.BeginInvoke(() => dev.UpdateState(initMessage));
+                var device = Devices.FirstOrDefault(x => x.DeviceId == initMessage.deviceId);
+                if (device != null)
+                {
+                    device.UpdateState(initMessage);
+                    return;
+                }
 
-                return;
-            }
-
-            dev = _logiDeviceViewModelFactory.CreateViewModel((x) => x.UpdateState(initMessage));
-
-            Application.Current.Dispatcher.BeginInvoke(() => Devices.Add(dev));
+                Devices.Add(_logiDeviceViewModelFactory.CreateViewModel((x) => x.UpdateState(initMessage)));
+            });
         }
 
         public void OnUpdateMessage(UpdateMessage updateMessage)

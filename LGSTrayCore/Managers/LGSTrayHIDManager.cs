@@ -1,8 +1,8 @@
-﻿using LGSTrayPrimitives.MessageStructs;
-using MessagePack.Resolvers;
+﻿using LGSTrayPrimitives.IPC;
+using LGSTrayPrimitives.MessageStructs;
 using MessagePipe;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace LGSTrayCore.Managers
@@ -10,7 +10,6 @@ namespace LGSTrayCore.Managers
     public class LGSTrayHIDManager : IDeviceManager, IHostedService, IDisposable
     {
         #region IDisposable
-        private Func<Task>? _diposeSubs;
         private bool disposedValue;
 
         protected virtual void Dispose(bool disposing)
@@ -19,8 +18,7 @@ namespace LGSTrayCore.Managers
             {
                 if (disposing)
                 {
-                    _ = _diposeSubs?.Invoke();
-                    _diposeSubs = null;
+                    _cts.Cancel();
                 }
 
                 // TODO: free unmanaged resources (unmanaged objects) and override finalizer
@@ -44,24 +42,22 @@ namespace LGSTrayCore.Managers
         #endregion
 
         private readonly CancellationTokenSource _cts = new();
-        private CancellationTokenSource? _daemonCts;
 
-        private readonly IDistributedSubscriber<IPCMessageType, IPCMessage> _subscriber;
+        private const int FAST_FAIL_SECONDS = 20;
+        private const int MAX_RESTART_DELAY = 60;
+
+        private readonly object _restartLock = new();
+        private CancellationTokenSource? _restartCts;
+
         private readonly IPublisher<IPCMessage> _deviceEventBus;
 
-        public LGSTrayHIDManager(
-            IDistributedSubscriber<IPCMessageType, IPCMessage> subscriber,
-            IPublisher<IPCMessage> deviceEventBus
-        )
+        public LGSTrayHIDManager(IPublisher<IPCMessage> deviceEventBus)
         {
-            _subscriber = subscriber;
             _deviceEventBus = deviceEventBus;
         }
 
-        private async Task<int> DaemonLoop()
+        private static async Task RunDaemon(CancellationToken cancellationToken)
         {
-            _daemonCts = new();
-
             using Process proc = new();
             proc.StartInfo = new()
             {
@@ -73,88 +69,90 @@ namespace LGSTrayCore.Managers
                 UseShellExecute = true,
                 CreateNoWindow = true
             };
-            proc.Start();
 
             try
             {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, _daemonCts.Token);
-                await proc.WaitForExitAsync(cts.Token);
+                proc.Start();
             }
-            catch (Exception)
+            catch (Win32Exception e)
             {
-                if (!proc.HasExited)
+                Debug.WriteLine($"Failed to start LGSTrayHID: {e.Message}");
+                return;
+            }
+
+            try
+            {
+                await proc.WaitForExitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                try
                 {
                     proc.Kill();
+                    await proc.WaitForExitAsync(CancellationToken.None);
+                }
+                catch (Exception e) when (e is InvalidOperationException or Win32Exception)
+                {
+                    // Exited on its own in the meantime
                 }
             }
-            finally
-            {
-                _daemonCts.Dispose();
-                _daemonCts = null;
-            }
-
-            await Task.Delay(1000);
-            return proc.ExitCode;
         }
 
-        public async Task StartAsync(CancellationToken cancellationToken)
+        private async Task DaemonLoop()
         {
-            var sub1 = await _subscriber.SubscribeAsync(
-                IPCMessageType.INIT,
-                x =>
-                {
-                    var initMessage = (InitMessage)x;
-                    //_logiDeviceCollection.OnInitMessage(initMessage);
-                    _deviceEventBus.Publish(initMessage);
-                },
-                cancellationToken
-            );
+            int fastFailCount = 0;
 
-            var sub2 = await _subscriber.SubscribeAsync(
-                IPCMessageType.UPDATE,
-                x =>
-                {
-                    var updateMessage = (UpdateMessage)x;
-                    //_logiDeviceCollection.OnUpdateMessage(updateMessage);
-                    _deviceEventBus.Publish(updateMessage);
-                },
-                cancellationToken
-            );
-
-            _diposeSubs = async () =>
+            while (!_cts.IsCancellationRequested)
             {
-                await sub1.DisposeAsync();
-                await sub2.DisposeAsync();
-            };
+                using var restartCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                lock (_restartLock) { _restartCts = restartCts; }
 
-            _ = Task.Run(async () =>
-            {
-                int fastFailCount = 0;
-
-                while (!_cts.Token.IsCancellationRequested)
+                try
                 {
-                    DateTime then = DateTime.Now;
-                    int ret = await DaemonLoop();
+                    var runtime = Stopwatch.StartNew();
+                    await RunDaemon(restartCts.Token);
 
-                    // Daemon returns -1 on .Kill(), assume its user
-                    if ((ret != -1) || (DateTime.Now - then).TotalSeconds < 20)
-                    {
-                        fastFailCount++;
-                    }
-                    else
-                    {
-                        fastFailCount = 0;
-                    }
+                    // Never give up, or the devices are gone until the user restarts the app. Just slow down.
+                    fastFailCount = (runtime.Elapsed.TotalSeconds < FAST_FAIL_SECONDS) ? (fastFailCount + 1) : 0;
+                    int delay = Math.Min(1 << Math.Min(fastFailCount, 6), MAX_RESTART_DELAY);
 
-                    if (fastFailCount > 3)
-                    {
-                        // Notify user?
-                        break;
-                    }
+                    await Task.Delay(TimeSpan.FromSeconds(delay), restartCts.Token);
                 }
-            }, CancellationToken.None);
+                catch (OperationCanceledException)
+                {
+                    // Restart requested by user
+                    fastFailCount = 0;
+                }
+                finally
+                {
+                    lock (_restartLock) { _restartCts = null; }
+                }
+            }
+        }
 
-            return;
+        private async Task ReceiveLoop()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                try
+                {
+                    await DevicePipe.RunServerAsync(Environment.ProcessId, x => _deviceEventBus.Publish(x), _cts.Token);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception e)
+                {
+                    Debug.WriteLine($"Failed to receive device events: {e}");
+                    await Task.Delay(1000);
+                }
+            }
+        }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            _ = Task.Run(ReceiveLoop, CancellationToken.None);
+            _ = Task.Run(DaemonLoop, CancellationToken.None);
+
+            return Task.CompletedTask;
         }
 
         public Task StopAsync(CancellationToken cancellationToken)
@@ -166,7 +164,7 @@ namespace LGSTrayCore.Managers
 
         public void RediscoverDevices()
         {
-            _daemonCts?.Cancel();
+            lock (_restartLock) { _restartCts?.Cancel(); }
         }
     }
 }

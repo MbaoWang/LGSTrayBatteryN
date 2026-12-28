@@ -4,7 +4,6 @@ using MessagePipe;
 using Microsoft.Extensions.Hosting;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using Swan;
 using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text.RegularExpressions;
@@ -63,6 +62,7 @@ namespace LGSTrayCore.Managers
         }
         #endregion
 
+        private static readonly TimeSpan RECONNECT_TIMEOUT = TimeSpan.FromSeconds(5);
         private const string WEBSOCKET_SERVER = "ws://localhost:9010";
 
         [GeneratedRegex(@"\/battery\/dev[0-9a-zA-Z]+\/state")]
@@ -77,7 +77,7 @@ namespace LGSTrayCore.Managers
             _deviceEventBus = deviceEventBus;
         }
 
-        public async Task StartAsync(CancellationToken cancellationToken)
+        public Task StartAsync(CancellationToken cancellationToken)
         {
             var url = new Uri(WEBSOCKET_SERVER);
 
@@ -94,39 +94,48 @@ namespace LGSTrayCore.Managers
                 return client;
             });
 
-            _ws = new WebsocketClient(url, factory);
-            _ws.MessageReceived.Subscribe(ParseSocketMsg);
-            _ws.ErrorReconnectTimeout = TimeSpan.FromMilliseconds(500);
-            _ws.ReconnectTimeout = null;
+            var ws = new WebsocketClient(url, factory)
+            {
+                // Keep trying, G Hub could be started or updated later on
+                ErrorReconnectTimeout = RECONNECT_TIMEOUT,
+                ReconnectTimeout = null,
+            };
+            ws.MessageReceived.Subscribe(ParseSocketMsg);
+            // Also triggers for the initial connection. Subscriptions are lost with the connection.
+            ws.ReconnectionHappened.Subscribe(_ => SubscribeEvents(ws));
+            _ws = ws;
 
             Debug.WriteLine($"Trying to connect to LGHUB_agent, at {url}");
 
-            try
+            // Only completes once connected, do not block the startup if G Hub is not running
+            _ = Task.Run(async () =>
             {
-                await _ws.Start();
-            }
-            catch (Websocket.Client.Exceptions.WebsocketException)
-            {
-                Debug.WriteLine("Failed to connect to LGHUB_agent");
-                this.Dispose();
-                return;
-            }
+                try
+                {
+                    await ws.Start();
+                }
+                catch (Exception e)
+                {
+                    Debug.WriteLine($"Failed to connect to LGHUB_agent: {e.Message}");
+                }
+            }, CancellationToken.None);
 
+            return Task.CompletedTask;
+        }
+
+        private void SubscribeEvents(WebsocketClient ws)
+        {
             Debug.WriteLine($"Connected to LGHUB_agent");
 
-            _ws.Send(JsonConvert.SerializeObject(new
+            foreach (var path in new[] { "/devices/state/changed", "/battery/state/changed" })
             {
-                msgId = "",
-                verb = "SUBSCRIBE",
-                path = "/devices/state/changed"
-            }));
-
-            _ws.Send(JsonConvert.SerializeObject(new
-            {
-                msgId = "",
-                verb = "SUBSCRIBE",
-                path = "/battery/state/changed"
-            }));
+                ws.Send(JsonConvert.SerializeObject(new
+                {
+                    msgId = "",
+                    verb = "SUBSCRIBE",
+                    path
+                }));
+            }
 
             LoadDevices();
         }
@@ -150,76 +159,80 @@ namespace LGSTrayCore.Managers
 
         protected void ParseSocketMsg(ResponseMessage msg)
         {
-            GHUBMsg ghubmsg = GHUBMsg.DeserializeJson(msg.Text!);
-
-            switch (ghubmsg.Path)
-            {
-                case "/devices/list":
-                    {
-                        LoadDevices(ghubmsg.Payload);
-                        break;
-                    }
-                case "/battery/state/changed":
-                case { } when BatteryDeviceStateRegex().Match(ghubmsg.Path).Success:
-                    {
-                        Console.WriteLine(ghubmsg.Path);
-                        ParseBatteryUpdate(ghubmsg.Payload);
-                        break;
-                    }
-                default: break;
-            }
-        }
-
-        protected void LoadDevices(JObject payload)
-        {
             try
             {
-                foreach (var deviceToken in payload["deviceInfos"]!)
+                GHUBMsg ghubmsg = GHUBMsg.DeserializeJson(msg.Text ?? string.Empty);
+
+                switch (ghubmsg.Path)
                 {
-                    if (!Enum.TryParse(deviceToken["deviceType"]!.ToString(), true, out DeviceType deviceType))
-                    {
-                        deviceType = DeviceType.Mouse;
-                    }
-
-                    string deviceId = deviceToken["id"]!.ToString();
-                    _deviceEventBus.Publish(new InitMessage(
-                        deviceId,
-                        deviceToken["extendedDisplayName"]!.ToString(),
-                        (bool) deviceToken["capabilities"]!["hasBatteryStatus"]!,
-                        deviceType
-                    ));
-
-                    _ws?.Send(JsonConvert.SerializeObject(new
-                    {
-                        msgId = "",
-                        verb = "GET",
-                        path = $"/battery/{deviceId}/state"
-                    }));
+                    case null:
+                        break;
+                    case "/devices/list":
+                        LoadDevices(ghubmsg.Payload);
+                        break;
+                    case "/devices/state/changed":
+                        // Device (dis)connected or switched between wireless and cable
+                        LoadDevices();
+                        break;
+                    case "/battery/state/changed":
+                    case { } when BatteryDeviceStateRegex().IsMatch(ghubmsg.Path):
+                        ParseBatteryUpdate(ghubmsg.Payload);
+                        break;
                 }
             }
             catch (Exception e)
             {
-                if (e is NullReferenceException || e is JsonReaderException)
-                {
-                    Debug.WriteLine("Failed to parse device list, LGHUB_agent is probably starting up");
-                }
+                // An exception in here would end the subscription and with that all further updates
+                Debug.WriteLine($"Failed to parse message of LGHUB_agent: {e}");
             }
         }
 
-        protected void ParseBatteryUpdate(JObject payload)
+        protected void LoadDevices(JObject? payload)
         {
-            try
+            if (payload?["deviceInfos"] is not JArray deviceInfos)
             {
-                _deviceEventBus.Publish(new UpdateMessage(
-                    payload["deviceId"]!.ToString(),
-                    payload["percentage"]!.ToObject<int>(),
-                    payload["charging"]!.ToBoolean() ? PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING : PowerSupplyStatus.POWER_SUPPLY_STATUS_NOT_CHARGING,
-                    0,
-                    DateTime.Now,
-                    payload["mileage"]!.ToObject<double>()
-                ));
+                Debug.WriteLine("Failed to parse device list, LGHUB_agent is probably starting up");
+                return;
             }
-            catch { }
+
+            foreach (var deviceToken in deviceInfos)
+            {
+                if ((string?)deviceToken["id"] is not { Length: > 0 } deviceId) { continue; }
+
+                if (!Enum.TryParse((string?)deviceToken["deviceType"], true, out DeviceType deviceType))
+                {
+                    deviceType = DeviceType.Mouse;
+                }
+
+                _deviceEventBus.Publish(new InitMessage(
+                    deviceId,
+                    (string?)deviceToken["extendedDisplayName"] ?? (string?)deviceToken["displayName"] ?? deviceId,
+                    (bool?)deviceToken.SelectToken("capabilities.hasBatteryStatus") ?? false,
+                    deviceType
+                ));
+
+                _ws?.Send(JsonConvert.SerializeObject(new
+                {
+                    msgId = "",
+                    verb = "GET",
+                    path = $"/battery/{deviceId}/state"
+                }));
+            }
+        }
+
+        protected void ParseBatteryUpdate(JObject? payload)
+        {
+            // Not all fields are always present, e.g. there might be no estimated mileage while charging
+            if ((string?)payload?["deviceId"] is not { Length: > 0 } deviceId) { return; }
+
+            _deviceEventBus.Publish(new UpdateMessage(
+                deviceId,
+                (double?)payload["percentage"] ?? -1,
+                ((bool?)payload["charging"] ?? false) ? PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING : PowerSupplyStatus.POWER_SUPPLY_STATUS_NOT_CHARGING,
+                0,
+                DateTime.Now,
+                (double?)payload["mileage"] ?? -1
+            ));
         }
 
         public async void RediscoverDevices()

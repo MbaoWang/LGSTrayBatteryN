@@ -22,3 +22,6 @@ pollPeriod = 600
 # List of disabled devices
 disabledDevices = [
 ]
+
+# Write details about the device detection to LGSTrayHID.log
+diagnosticLog = false

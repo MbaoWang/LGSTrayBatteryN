@@ -4,6 +4,8 @@ namespace LGSTrayHID.Features
 {
     public readonly record struct BatteryUpdateReturn
     {
+        public const double UNKNOWN_PERCENTAGE = -1;
+
         public readonly double batteryPercentage;
         public readonly PowerSupplyStatus status;
         public readonly int batteryMVolt;

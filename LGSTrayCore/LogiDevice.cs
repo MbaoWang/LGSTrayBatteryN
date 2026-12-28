@@ -1,5 +1,6 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using LGSTrayPrimitives;
+using System.Security;
 
 namespace LGSTrayCore
 {
@@ -34,6 +35,7 @@ namespace LGSTrayCore
 
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(ToolTipString))]
         private PowerSupplyStatus _powerSupplyStatus;
 
         [ObservableProperty]
@@ -44,10 +46,12 @@ namespace LGSTrayCore
         {
             get
             {
+                string percentage = (BatteryPercentage < 0) ? "?" : $"{BatteryPercentage:f2}";
+                string charging = (PowerSupplyStatus == PowerSupplyStatus.POWER_SUPPLY_STATUS_CHARGING) ? " (Charging)" : "";
 #if DEBUG
-                return $"{DeviceName}, {BatteryPercentage:f2}% - {LastUpdate}";
+                return $"{DeviceName}, {percentage}%{charging} - {LastUpdate}";
 #else
-                return $"{DeviceName}, {BatteryPercentage:f2}%";
+                return $"{DeviceName}, {percentage}%{charging}";
 #endif
             }
         }
@@ -71,8 +75,8 @@ namespace LGSTrayCore
             return
                 $"<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
                 $"<xml>" +
-                $"<device_id>{DeviceId}</device_id>" +
-                $"<device_name>{DeviceName}</device_name>" +
+                $"<device_id>{SecurityElement.Escape(DeviceId)}</device_id>" +
+                $"<device_name>{SecurityElement.Escape(DeviceName)}</device_name>" +
                 $"<device_type>{DeviceType}</device_type>" +
                 $"<battery_percent>{BatteryPercentage:f2}</battery_percent>" +
                 $"<battery_voltage>{BatteryVoltage:f2}</battery_voltage>" +

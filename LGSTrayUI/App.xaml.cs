@@ -4,7 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using System.Windows;
 using System;
-using LGSTrayPrimitives.IPC;
+using MessagePipe;
 using System.Globalization;
 using System.IO;
 using System.Threading;
@@ -36,7 +36,7 @@ public partial class App : Application
         await LoadAppSettings(builder.Configuration);
 
         builder.Services.Configure<AppSettings>(builder.Configuration);
-        builder.Services.AddLGSMessagePipe(true);
+        builder.Services.AddMessagePipe();
         builder.Services.AddSingleton<UserSettingsWrapper>();
 
         builder.Services.AddSingleton<LogiDeviceIconFactory>();

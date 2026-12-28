@@ -7,10 +7,7 @@ namespace LGSTrayHID.Features
     {
         public static async Task<BatteryUpdateReturn?> GetBatteryAsync(HidppDevice device)
         {
-            Hidpp20 buffer = new byte[7] { 0x10, device.DeviceIdx, device.FeatureMap[0x1000], 0x00 | HidppDevices.SW_ID, 0x00, 0x00, 0x00 };
-            Hidpp20 ret = await device.Parent.WriteRead20(device.Parent.DevShort, buffer);
-
-            if (ret.Length == 0) { return null; }
+            if (await device.RequestBatteryAsync(0x00) is not Hidpp20 ret) { return null; }
 
             int mv = -1;
             double batPercent = ret.GetParam(0);
@@ -22,6 +19,17 @@ namespace LGSTrayHID.Features
                 4 => POWER_SUPPLY_STATUS_CHARGING,
                 _ => POWER_SUPPLY_STATUS_NOT_CHARGING,
             };
+
+            // Level is only reported while discharging, otherwise 0 stands for unknown
+            if (status == POWER_SUPPLY_STATUS_FULL)
+            {
+                batPercent = 100;
+            }
+            else if (status != POWER_SUPPLY_STATUS_DISCHARGING && batPercent == 0)
+            {
+                batPercent = BatteryUpdateReturn.UNKNOWN_PERCENTAGE;
+            }
+
             return new BatteryUpdateReturn(batPercent, status, mv);
         }
     }
