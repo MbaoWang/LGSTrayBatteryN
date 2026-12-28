@@ -26,9 +26,14 @@ jobs:
     - name: Publish
       run: |
         $suffix = ""
-        # Test versions, e.g. v3.2.0-test.1, log details about the device detection by default
-        if ($env:GITHUB_REF -match "^refs/tags/v[\d.]+(-.+)$") {
-          $suffix = $Matches[1]
+        if ($env:GITHUB_REF -match "^refs/tags/v[\d.]+(-.+)?$") {
+          $suffix = "$($Matches[1])"
+        } elseif ($env:GITHUB_REF -ne "refs/heads/main") {
+          $suffix = "-test.$env:GITHUB_RUN_NUMBER"
+        }
+
+        # Test versions log details about the device detection by default
+        if ($suffix) {
           (Get-Content LGSTrayUI\appsettings.toml) -replace "diagnosticLog = false", "diagnosticLog = true" | Set-Content LGSTrayUI\appsettings.toml
         }
         python .\publish.py "--version-suffix=$suffix"
@@ -85,8 +90,16 @@ jobs:
 
     - uses: actions/upload-artifact@v7
       with:
-        name: LGSTray
-        path: bin/Release/publish/*.zip
+        path: bin/Release/publish/*-standalone.zip
+        archive: false
+        if-no-files-found: error
+
+    - uses: actions/upload-artifact@v7
+      with:
+        path: |
+          bin/Release/publish/*.zip
+          !bin/Release/publish/*-standalone.zip
+        archive: false
         if-no-files-found: error
 
   release:
@@ -99,12 +112,18 @@ jobs:
     steps:
     - uses: actions/download-artifact@v8
       with:
-        name: LGSTray
+        merge-multiple: true
+        skip-decompress: true
 
     - name: Create release
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        flags=()
-        if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-        gh release create "$GITHUB_REF_NAME" *.zip -R "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+        ls -l
+        # The release already exists if the tag was created with it on the website
+        if ! gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null; then
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+        fi
+        gh release upload "$GITHUB_REF_NAME" *.zip -R "$GITHUB_REPOSITORY" --clobber
