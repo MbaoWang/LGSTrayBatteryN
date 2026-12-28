@@ -179,6 +179,7 @@ python publish.py
 This project began as a task with me messing around with my mouse for battery tracking.
 
 - [Solaar](https://github.com/pwr-Solaar/Solaar), for the source code to base the HID++ paramters and reverse engineering of the protocol.
+- [HIDAPI](https://github.com/libusb/hidapi), for the access to HID devices. See [libhidapi](LGSTrayHID/libhidapi/readme.md) for the source of the included `hidapi.dll`.
 - [XB1ControllerBatteryIndicator](https://github.com/NiyaShy/XB1ControllerBatteryIndicator), for the idea and base of the icons
 - [The Noun Project](https://thenounproject.com/), for base icons
     - Mouse, By projecthayat, ID, In the Technology & computer hardware Collection
